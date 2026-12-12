@@ -1,6 +1,8 @@
 # xiaoqi-voice-gateway（轻量语音网关）
 
-用不到 1,000 行纯 Python + ONNX 的轻量语音网关替代 `xiaozhi-esp32-server`：
+可选的[家庭英语陪练](STUDY.md)支持本地文字试用、每日课程、语音对练和学习报告。
+
+用 Python + ONNX 的轻量语音网关替代 `xiaozhi-esp32-server`：
 
 - **100% 兼容小智 v1 WebSocket 协议**（`/xiaozhi/v1/`）：现有小爱桥接、电脑语音终端、压测脚本零改动直连。
 - **极低资源占用**：去掉 PyTorch / FunASR / 海量云厂 SDK 与内置意图框架，直接用 `sherpa-onnx` int8 SenseVoiceSmall 做本地 ASR，PyAV 进程内流式解码 Edge TTS（零 ffmpeg 子进程），无构建期字符串补丁。

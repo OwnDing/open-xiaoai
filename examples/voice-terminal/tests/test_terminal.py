@@ -222,3 +222,17 @@ def test_silent_mic_reopens_then_runs_recover_command(config, monkeypatch, tmp_p
         assert kinds.count("capture_silent") == 2 and "silent_recover" in kinds and "capture_sound_back" in kinds
 
     asyncio.run(scenario())
+
+
+def test_study_mode_and_goodbye(config):
+    terminal, _ = make_terminal(config)
+    normal = config.vad.min_silence_ms, config.session.idle_timeout_s
+    terminal._dialog = object()
+    terminal._on_json({"type": "session_mode", "mode": "study", "silence_ms": 1700})
+    assert config.vad.min_silence_ms == 1700
+    terminal._on_json({"type": "stt", "text": "Goodbye", "study": True})
+    assert terminal._events.get_nowait().kind == "stt"
+    terminal._on_json({"type": "session_mode", "mode": "normal"})
+    assert (config.vad.min_silence_ms, config.session.idle_timeout_s) == normal
+    terminal._on_json({"type": "stt", "text": "Goodbye"})
+    assert terminal._events.get_nowait().kind == "exit"

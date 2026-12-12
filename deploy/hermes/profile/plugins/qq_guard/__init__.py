@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 import types
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -168,6 +169,7 @@ class Guard:
         self._failed_at = 0.0
         self.history = History()
         self.locks = {}
+        self.study_chats = set()
 
     def provider(self):
         if self._provider is None and time.monotonic() - self._failed_at > 60:
@@ -187,14 +189,33 @@ class Guard:
         reply = "".join(part for part in provider.response(f"qq-{chat_id}", dialogue) if isinstance(part, str))
         return reply.strip()
 
+    def study(self, chat_id, text):
+        token = os.getenv("STUDY_TOKEN")
+        if not token or str(chat_id) not in os.getenv("STUDY_QQ_CHATS", "").split(","):
+            return None
+        # Ask the owner of the session on every bound DM, including after a
+        # plugin restart. A failed request must never replay speech to HA.
+        req = urllib.request.Request("http://voice-gateway:8003/study/qq",
+            data=json.dumps({"chat": str(chat_id), "text": text, "active": chat_id in self.study_chats}).encode(),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as response:
+                result = json.load(response)
+                if result.get("active"):
+                    self.study_chats.add(chat_id)
+                else:
+                    self.study_chats.discard(chat_id)
+                return result["reply"]
+        except Exception:
+            return "学习服务连接失败，为避免误操作，本次没有执行指令。"
+
     async def on_dispatch(self, event=None, gateway=None, **_):
         try:
             if not handles(event) or gateway is None or not gateway._is_user_authorized(event.source):
                 return None
             source = event.source
             adapter = gateway._delivery_adapter_for(source)
-            provider = self.provider()
-            if adapter is None or provider is None:
+            if adapter is None:
                 return None
         except Exception:
             logger.exception("[qq_guard] check failed; Hermes answers")
@@ -206,6 +227,16 @@ class Guard:
             except Exception:
                 pass
             started = time.monotonic()
+            lesson = await asyncio.to_thread(self.study, chat_id, request)
+            if lesson is not None:
+                try:
+                    await adapter.send(chat_id, lesson, reply_to=event.message_id)
+                except Exception:
+                    logger.warning("[qq_guard] study reply not delivered")
+                return {"action": "skip", "reason": "answered by study coach"}
+            provider = self.provider()
+            if provider is None:
+                return None
             try:
                 reply = await asyncio.to_thread(self.answer, provider, chat_id, request)
             except Exception as e:

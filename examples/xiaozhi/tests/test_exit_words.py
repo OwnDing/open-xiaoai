@@ -209,6 +209,30 @@ class ExitWordsSttTests(unittest.IsolatedAsyncioTestCase):
             await xiaozhi._handle_tts_message({"state": "start", "session_id": "s"})
         xiaozhi.native_tts.start.assert_awaited_once()
 
+    async def test_study_exit_and_output_are_per_turn(self):
+        from xiaozhi.xiaozhi import XiaoZhi
+
+        x = XiaoZhi.__new__(XiaoZhi)
+        x.tts_output_mode = "native_xiaomi"
+        x.native_tts = SimpleNamespace(start=AsyncMock())
+        x.schedule = Mock()
+        with patch("xiaozhi.xiaozhi.EventManager") as events:
+            x._handle_stt_message({"text": "Goodbye", "study": True})
+            events.on_exit_words.assert_not_called()
+            await x._handle_tts_message({"state": "start", "output": "server_audio"})
+            self.assertEqual(x.output_mode, "server_audio")
+            x.device_state = DeviceState.LISTENING
+            x.audio_codec = Mock()
+            x._on_incoming_audio(b"first")
+            x.device_state = DeviceState.SPEAKING
+            x._on_incoming_audio(b"second")
+            self.assertEqual([c.args[0] for c in x.audio_codec.write_audio.call_args_list],
+                             [b"first", b"second"])
+            x.native_tts.start.assert_not_awaited()
+            await x._handle_tts_message({"state": "stop"})
+            await x._handle_tts_message({"state": "start"})
+            x.native_tts.start.assert_awaited_once()
+
     async def test_a_request_with_a_goodbye_is_answered(self):
         from xiaozhi.xiaozhi import XiaoZhi
 

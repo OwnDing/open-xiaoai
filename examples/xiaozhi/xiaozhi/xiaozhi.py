@@ -247,10 +247,19 @@ class XiaoZhi:
 
     def _on_incoming_audio(self, data):
         """接收音频数据回调"""
-        if self.tts_output_mode == "native_xiaomi" or self._tts_gate:
+        if self.output_mode == "native_xiaomi" or self._tts_gate:
             return
+        # The websocket can deliver the initial burst before the main
+        # thread has opened the speaker. Drain it on the first live frame.
+        pending = getattr(self, "_pending_audio", None)
         if self.device_state == DeviceState.SPEAKING:
+            if pending:
+                self._pending_audio = []
+                for packet in pending:
+                    self.audio_codec.write_audio(packet)
             self.audio_codec.write_audio(data)
+        elif pending is not None and len(pending) < 8:
+            pending.append(data)
 
     async def _on_incoming_json(self, json_data):
         """接收JSON数据回调"""
@@ -266,7 +275,9 @@ class XiaoZhi:
 
             # 处理不同类型的消息
             msg_type = data.get("type", "")
-            if msg_type == "tts":
+            if msg_type == "session_mode":
+                self._session_mode(data)
+            elif msg_type == "tts":
                 await self._handle_tts_message(data)
             elif msg_type == "stt":
                 self._handle_stt_message(data)
@@ -275,8 +286,19 @@ class XiaoZhi:
         except Exception as error:
             print(f"❌ 处理服务端消息失败: {error}")
 
+    def _session_mode(self, data):
+        if not hasattr(self, "_normal_silence"):
+            self._normal_silence = VAD.min_silence_duration
+        self.studying = data.get("mode") == "study"
+        VAD.min_silence_duration = data.get("silence_ms", 1700) if self.studying else self._normal_silence
+
+    @property
+    def output_mode(self):
+        return getattr(self, "_turn_output", None) or self.tts_output_mode
+
     def ignore_tts_until_stt(self):
         self._tts_gate = True
+        self._pending_audio = None
 
     async def _handle_tts_message(self, data):
         """处理TTS消息"""
@@ -286,12 +308,15 @@ class XiaoZhi:
                 print(f"🔇 丢弃被打断回答的播报: {state} {data.get('text', '')}")
             return
         if state == "start":
-            if self.tts_output_mode == "native_xiaomi":
+            self._turn_output = "server_audio" if data.get("output") == "server_audio" else None
+            self._pending_audio = [] if self._turn_output else None
+            if self.output_mode == "native_xiaomi":
                 await self.native_tts.start(data.get("session_id"))
             EventManager.on_tts_start(data.get("session_id"))
             self.schedule(lambda: self._handle_tts_start())
         elif state == "stop":
-            if self.tts_output_mode == "native_xiaomi":
+            self._pending_audio = None
+            if self.output_mode == "native_xiaomi":
                 self._native_finish_task = asyncio.create_task(
                     self._finish_native_tts(data.get("session_id"))
                 )
@@ -303,13 +328,13 @@ class XiaoZhi:
             if text:
                 print(f"🤖 小智：{text}")
 
-                if self.tts_output_mode == "native_xiaomi":
+                if self.output_mode == "native_xiaomi":
                     await self.native_tts.add_text(text)
 
                 verification_code = re.search(r"验证码.*?(\d+)", text) or re.search(
                     r"控制面板.*?(\d+)", text
                 )
-                if verification_code:
+                if verification_code and not getattr(self, "_study_turn", False):
                     self.config.update_config_file(
                         "VERIFICATION_CODE", verification_code.group(1)
                     )
@@ -337,7 +362,7 @@ class XiaoZhi:
                 self._native_finish_task = None
 
     async def abort_tts_output(self):
-        if self.tts_output_mode != "native_xiaomi":
+        if self.output_mode != "native_xiaomi":
             return
         finish_task = self._native_finish_task
         self._native_finish_task = None
@@ -363,7 +388,8 @@ class XiaoZhi:
         text = data.get("text", "")
         if text:
             print(f"💬 我说：{text}")
-            intent, _ = exit_intent(text)
+            self._study_turn = bool(data.get("study"))
+            intent, _ = (None, None) if self._study_turn else exit_intent(text)
             if intent == "now":
                 # The server answers "拜拜" too; that answer is not played.
                 self._tts_gate = True
@@ -395,6 +421,10 @@ class XiaoZhi:
     async def _on_audio_channel_closed(self):
         """音频通道关闭回调"""
         await self.abort_tts_output()
+        if getattr(self, "studying", False):
+            self._session_mode({})
+        self._turn_output = None
+        self._pending_audio = None
         self.set_device_state(DeviceState.IDLE)
         self.audio_codec.stop_streams()
 

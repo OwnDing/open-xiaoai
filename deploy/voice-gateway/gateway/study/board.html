@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小七英语课堂</title>
+<style>
+body{background:#0d3535;color:#f6f1db;font:3vw system-ui;text-align:center;margin:8vh 7vw}
+header{letter-spacing:.2em;color:#a8dacc}
+main{display:grid;place-items:center;min-height:56vh;font-size:clamp(32px,5vw,94px);line-height:1.5;overflow-wrap:anywhere}
+footer{font-size:2vw;color:#e5c989}
+</style>
+<header>小七英语课堂</header>
+<main id="card" aria-live="polite">等待练习</main>
+<footer>再说一遍　·　慢一点　·　提示　·　退出学习</footer>
+<script>
+const params=new URLSearchParams(location.hash.slice(1)), card=document.querySelector('main')
+async function update(){
+  try{
+    const r=await fetch('/study/card?device='+encodeURIComponent(params.get('device')),
+      {headers:{Authorization:'Bearer '+params.get('token')}})
+    card.textContent=r.ok?(await r.json()).card||'等待练习':'请检查黑板口令'
+  }catch{card.textContent='连接中…'}
+  setTimeout(update,400)
+}
+update()
+</script>
+</html>

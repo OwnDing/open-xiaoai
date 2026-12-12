@@ -21,6 +21,7 @@ from .config import GatewayConfig
 from .health import AudioHealthSink
 from .llm import LLMBridge
 from .session import DeviceSession, SessionRegistry
+from .study.service import Service
 from .voiceprint import VoiceprintClient
 
 logging.basicConfig(
@@ -70,6 +71,7 @@ class VoiceGatewayApp:
         self.voiceprint = VoiceprintClient(config.voiceprint_config)
         self.health = AudioHealthSink(config.health_log_path)
         self.registry = SessionRegistry()
+        self.study = Service.configured()
 
     async def handle_ws(self, ws: Any, _path: str = "") -> None:
         device_id = _header(ws, "Device-Id")
@@ -84,6 +86,7 @@ class VoiceGatewayApp:
             registry=self.registry,
             device_id=device_id,
             client_id=client_id,
+            study=self.study,
         )
         await session.run()
 
@@ -92,6 +95,8 @@ class VoiceGatewayApp:
         app.router.add_get("/health", self._http_health)
         app.router.add_get("/status", self._http_status)
         app.router.add_post("/announce", self._http_announce)
+        if self.study:
+            self.study.routes(app)
         return app
 
     async def _http_health(self, _request: web.Request) -> web.Response:
@@ -153,6 +158,8 @@ class VoiceGatewayApp:
         return web.json_response({"delivered": delivered, "busy": busy})
 
     async def close(self) -> None:
+        if self.study:
+            await self.study.close()
         await self.voiceprint.close()
 
 

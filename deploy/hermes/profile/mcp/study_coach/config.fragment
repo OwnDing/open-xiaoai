@@ -1,0 +1,9 @@
+  study_coach:
+    command: /opt/hermes/.venv/bin/python
+    args: ["-m", "study_coach.server"]
+    cwd: /opt/data/mcp
+    env:
+      STUDY_REPORT_TOKEN: "${STUDY_REPORT_TOKEN}"
+    tools:
+      resources: false
+      prompts: false

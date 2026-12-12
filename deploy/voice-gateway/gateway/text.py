@@ -54,6 +54,8 @@ def spoken_len(text: str) -> int:
 def _is_protected_punct(buf: str, idx: int) -> bool:
     """Avoid splitting decimals (26.5), clock times (11:30), or comma-grouped numbers (1,000)."""
     ch = buf[idx]
+    if ch == "." and re.search(r"(?i)(?:\b(?:mr|mrs|ms|dr|prof|etc)|\b[a-z](?:\.[a-z])*)\.$", buf[:idx+1]):
+        return True
     if ch in (".", ":", ","):
         prev_digit = idx > 0 and buf[idx - 1].isdigit()
         next_digit = idx + 1 < len(buf) and buf[idx + 1].isdigit()
@@ -116,6 +118,14 @@ class SentenceSplitter:
             if _SPOKEN.match(ch):
                 spoken += 1
                 if spoken >= self.max_chars:
+                    if ch.isascii() and ch.isalpha():
+                        start = i
+                        while start and buf[start-1].isascii() and buf[start-1].isalpha():
+                            start -= 1
+                        if start:
+                            return start
+                        if i + 1 == len(buf) or buf[i + 1].isalpha() or buf[i + 1] in FIRST_PUNCT:
+                            continue
                     return i + 1
                 continue
             if _is_protected_punct(buf, i):
@@ -124,7 +134,7 @@ class SentenceSplitter:
                 if ch in FIRST_PUNCT and spoken >= self.first_min_chars:
                     return i + 1
             else:
-                if ch in STRONG_PUNCT and spoken >= 1:
+                if (ch in STRONG_PUNCT or ch == ".") and spoken >= 1:
                     return i + 1
                 if ch in SOFT_PUNCT and spoken >= self.soft_min_chars:
                     return i + 1

@@ -43,7 +43,7 @@ class VoiceprintClient:
             self._session = aiohttp.ClientSession()
         return self._session
 
-    async def identify(self, wav_bytes: bytes, session_id: str, device_id: str) -> None:
+    async def identify(self, wav_bytes: bytes, session_id: str, device_id: str) -> str | None:
         if not self.enabled or not wav_bytes or time.monotonic() < self._down_until:
             return
         form = aiohttp.FormData()
@@ -73,6 +73,7 @@ class VoiceprintClient:
                 decision.get("score"),
                 time.monotonic() - started,
             )
+            return member.get("name")
         except Exception as exc:
             self._down_until = time.monotonic() + BACKOFF_S
             log.warning("voiceprint call failed, backing off %.0fs: %s", BACKOFF_S, exc)

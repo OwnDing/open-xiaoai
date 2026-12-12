@@ -169,6 +169,8 @@ class Terminal:
                  connection_factory=XiaozhiConnection):
         """make_mic(on_frame) builds the (real or file) microphone."""
         self.config = config
+        self._normal_silence = config.vad.min_silence_ms
+        self._normal_idle = config.session.idle_timeout_s
         self._make_mic = make_mic
         self._connection_factory = connection_factory
         self.speaker = speaker
@@ -380,6 +382,7 @@ class Terminal:
                 self.router.set_mode(Mode.WAKE)
             await conn.closed.wait()
             self.conn = None
+            self._session_mode({})
             self.health.emit("disconnected")
             self.stats["reconnects"] += 1
             if self._dialog is not None:
@@ -422,14 +425,21 @@ class Terminal:
 
     # ---- server → terminal ---------------------------------------------------
 
+    def _session_mode(self, data):
+        study = data.get("mode") == "study"
+        self.config.vad.min_silence_ms = data.get("silence_ms", 1700) if study else self._normal_silence
+        self.config.session.idle_timeout_s = 55 if study else self._normal_idle
+
     def _on_json(self, data: dict):
         kind = data.get("type")
-        if kind == "stt":
+        if kind == "session_mode":
+            self._session_mode(data)
+        elif kind == "stt":
             text = data.get("text", "")
             log.info("user: %s", text)
             self.stats["last_stt"] = text
             word = None
-            if self._dialog is not None:
+            if self._dialog is not None and not data.get("study"):
                 word = match_exit_words(text, self.config.session.exit_words, self.config.wake.keywords)
             if word:
                 # The server answers it anyway, right after this message: don't play that.

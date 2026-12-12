@@ -6,6 +6,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 from datetime import datetime
 from pathlib import Path
 
@@ -61,6 +62,7 @@ class Provider:
 def guard(provider, history_dir):
     g = qq_guard.Guard.__new__(qq_guard.Guard)
     g._provider, g._failed_at, g.locks = provider, 0.0, {}
+    g.study_chats = set()
     g.history = qq_guard.History(Path(history_dir) / "history.json")
     return g
 
@@ -114,6 +116,18 @@ class DispatchTest(unittest.TestCase):
             self.run_dispatch(g, event("那书房呢"), gw)
             self.assertEqual([m["content"] for m in provider.dialogues[1][1:]],
                              ["客厅灯开着吗", "客厅灯开着。", "那书房呢"])
+
+    def test_bound_study_failure_never_runs_home_tools(self):
+        with tempfile.TemporaryDirectory() as d, patch.dict("os.environ", {
+                "STUDY_QQ_CHATS": "OPENID", "STUDY_TOKEN": "test"}), patch(
+                "urllib.request.urlopen", side_effect=OSError("down")):
+            provider, gw = Provider(), Gateway()
+            g = guard(provider, d)
+            result = self.run_dispatch(g, event("把客厅灯关掉用英语怎么说"), gw)
+            self.assertEqual(result["action"], "skip")
+            self.assertEqual(provider.dialogues, [])
+            self.assertEqual(g.history.get("OPENID"), [])
+            self.assertIn("没有执行", gw.adapter.sent[0][1])
 
     def test_unpaired_user_goes_to_hermes(self):
         with tempfile.TemporaryDirectory() as d:

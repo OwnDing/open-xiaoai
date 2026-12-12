@@ -346,6 +346,44 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
         finally:
             await ws.close()
 
+    async def test_study_never_reaches_home_and_restores_native(self):
+        from gateway.study.service import Service
+        device = "aa:bb:cc:dd:ee:01"
+        self.app.study = Service(":memory:", {"student": {"devices": [device], "child": True}})
+        ws, sid = await self._connect(device)
+
+        async def ask(text):
+            await ws.send(json.dumps({"type": "listen", "state": "detect", "text": text}))
+            packets, events = [], []
+            while True:
+                frame = await asyncio.wait_for(ws.recv(), 3)
+                if isinstance(frame, bytes):
+                    packets.append(frame)
+                    continue
+                events.append(json.loads(frame))
+                if events[-1].get("state") == "stop":
+                    return packets, events
+
+        try:
+            with patch.dict("os.environ", {"STUDY_XIAOMI_AUDIO": "1"}):
+                packets, events = await ask("开始英语学习")
+                self.assertTrue(packets)
+                self.assertTrue(events[0]["study"])
+                self.assertEqual(events[1]["mode"], "study")
+                self.assertEqual(events[2]["output"], "server_audio")
+                for phrase in ("Goodbye", "把客厅灯关了", "播放音乐", "打开电视", "再说一遍"):
+                    await ask(phrase)
+                _, events = await ask("退出学习")
+                self.assertEqual(events[1]["mode"], "normal")
+                await ask("把客厅灯关掉用英语怎么说")
+                self.assertFalse(self.llm_provider.calls)
+                packets, events = await ask("打开电视")
+                self.assertFalse(packets)
+                self.assertEqual(len(self.llm_provider.calls), 1)
+                self.assertNotIn("Goodbye", str(self.llm_provider.calls))
+        finally:
+            await ws.close()
+
     async def test_abort_cancels_slow_turn(self):
         import time as _time
 
