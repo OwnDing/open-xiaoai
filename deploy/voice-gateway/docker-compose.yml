@@ -9,6 +9,9 @@ services:
       - TZ=Asia/Shanghai
       - GATEWAY_CONFIG=/app/data/.config.yaml
       - GATEWAY_ASR_THREADS=3
+      - XIAOQI_APPS=${XIAOQI_APPS:-}
+      - XIAOQI_TOKEN=${XIAOQI_TOKEN:-}
+      - XIAOQI_QQ_CHATS=${XIAOQI_QQ_CHATS:-}
       - STUDY_DB=${STUDY_DB:-}
       - STUDY_PROFILES=${STUDY_PROFILES:-}
       - STUDY_REPORT_TOKEN=${STUDY_REPORT_TOKEN:-}

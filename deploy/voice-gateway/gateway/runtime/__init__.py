@@ -62,6 +62,7 @@ class Reply:
     active: bool = False
     state: object = None
     card: str = ""
+    denied: bool = False
     profile: InteractionProfile = InteractionProfile()
     events: tuple[tuple[str, dict], ...] = ()
 

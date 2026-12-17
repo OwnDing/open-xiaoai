@@ -17,6 +17,7 @@ import websockets
 from aiohttp import web
 
 from .apps.catalog import build
+from . import runtime_http
 from .asr import SenseVoiceASR
 from .config import GatewayConfig
 from .health import AudioHealthSink
@@ -102,7 +103,8 @@ class VoiceGatewayApp:
         app.router.add_get("/status", self._http_status)
         app.router.add_post("/announce", self._http_announce)
         if self.study:
-            self.study.routes(app)
+            self.study.routes(app, self.runtime)
+        runtime_http.configure(app,self.runtime,self.study)
         return app
 
     async def _http_health(self, _request: web.Request) -> web.Response:

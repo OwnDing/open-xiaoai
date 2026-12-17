@@ -448,7 +448,7 @@ class __EventManager:
             vad.resume("speech", since=listen_from)
         step, speech_buffer = await self.wait_next_step(
             session_id,
-            timeout=55 if getattr(xiaozhi, "studying", False) is True else APP_CONFIG["wakeup"]["timeout"],
+            timeout=xiaozhi.activity_idle if getattr(xiaozhi, "exclusive", False) is True else APP_CONFIG["wakeup"]["timeout"],
         )
         if step == "timeout":
             await self._end_session(session_id, xiaozhi, speaker)

@@ -34,7 +34,15 @@ class English:
                 break
         service = self.service
         person = service.bindings.get(turn.key)
-        result = await service.voice(turn.key, turn.device, text, turn.speaker)
+        if turn.source == "qq":
+            try:
+                result = await service.qq_turn(turn.key, turn.device, text)
+            except PermissionError:
+                return Reply(
+                    "无权访问。", turn.key in service.engine.sessions, denied=True
+                )
+        else:
+            result = await service.voice(turn.key, turn.device, text, turn.speaker)
         profile = InteractionProfile(
             result.silence,
             audio_mode="server_audio"

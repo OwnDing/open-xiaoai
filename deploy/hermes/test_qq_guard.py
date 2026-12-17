@@ -62,7 +62,7 @@ class Provider:
 def guard(provider, history_dir):
     g = qq_guard.Guard.__new__(qq_guard.Guard)
     g._provider, g._failed_at, g.locks = provider, 0.0, {}
-    g.study_chats = set()
+    g.pending = {}
     g.history = qq_guard.History(Path(history_dir) / "history.json")
     return g
 
@@ -113,7 +113,9 @@ class DispatchTest(unittest.TestCase):
             self.assertEqual(dialogue[0]["role"], "system")
             self.assertEqual(dialogue[-1], {"role": "user", "content": "客厅灯开着吗"})
             # The next turn carries this one.
-            self.run_dispatch(g, event("那书房呢"), gw)
+            e=event("那书房呢")
+            e.message_id="second"
+            self.run_dispatch(g,e,gw)
             self.assertEqual([m["content"] for m in provider.dialogues[1][1:]],
                              ["客厅灯开着吗", "客厅灯开着。", "那书房呢"])
 
@@ -136,11 +138,21 @@ class DispatchTest(unittest.TestCase):
             self.assertEqual(provider.dialogues, [])
             self.assertEqual(gw.adapter.sent, [])
 
-    def test_provider_failure_falls_back_to_hermes(self):
+    def test_provider_failure_does_not_replay(self):
         with tempfile.TemporaryDirectory() as d:
             gw = Gateway()
-            self.assertIsNone(self.run_dispatch(guard(Provider(error=RuntimeError("down")), d), event(), gw))
-            self.assertEqual(gw.adapter.sent, [])
+            self.assertEqual(self.run_dispatch(guard(Provider(error=RuntimeError("down")), d), event(), gw)["action"],"skip")
+            self.assertIn("未知",gw.adapter.sent[0][1])
+
+    def test_retry_delivery_never_replays_household_action(self):
+        with tempfile.TemporaryDirectory() as d:
+            provider, gw = Provider(), Gateway()
+            g = guard(provider,d)
+            with patch.object(gw.adapter,"send",side_effect=OSError()):
+                self.run_dispatch(g,event(),gw)
+            self.run_dispatch(g,event(),gw)
+            self.run_dispatch(guard(provider,d),event(),gw)
+            self.assertEqual((len(provider.dialogues),len(gw.adapter.sent)),(1,1))
 
     def test_empty_reply_says_so(self):
         with tempfile.TemporaryDirectory() as d:

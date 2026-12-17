@@ -411,6 +411,8 @@ class DeviceSession:
         state = {"tts_started": False}
         try:
             await self.send_json(interaction.mode(result.active,result.profile))
+            if result.card:
+                await self.send_json({"type":"card","text":result.card,"ttl_s":120})
             if not self.profile.server_audio and result.profile.audio_mode != "server_audio":
                 await self.send_json({"type": "tts", "state": "start"})
                 state["tts_started"] = True

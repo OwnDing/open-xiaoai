@@ -236,3 +236,15 @@ def test_study_mode_and_goodbye(config):
     assert (config.vad.min_silence_ms, config.session.idle_timeout_s) == normal
     terminal._on_json({"type": "stt", "text": "Goodbye"})
     assert terminal._events.get_nowait().kind == "exit"
+
+
+def test_generic_profile_clamps_and_resets(config):
+    terminal, _ = make_terminal(config)
+    original = config.vad.min_silence_ms
+    terminal._dialog = object()
+    terminal._on_json({"type":"session_mode","exclusive":True,"idle_timeout_s":38,"silence_ms":0})
+    assert (config.vad.min_silence_ms,config.session.idle_timeout_s)==(300,38)
+    terminal._on_json({"type":"stt","exclusive":True,"text":"Goodbye"})
+    assert terminal._events.get_nowait().kind == "stt"
+    terminal._on_json({"type":"session_mode","mode":"normal"})
+    assert config.vad.min_silence_ms == original

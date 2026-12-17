@@ -217,6 +217,10 @@ class ExitWordsSttTests(unittest.IsolatedAsyncioTestCase):
         x.native_tts = SimpleNamespace(start=AsyncMock())
         x.schedule = Mock()
         with patch("xiaozhi.xiaozhi.EventManager") as events:
+            x._session_mode({"exclusive":True,"idle_timeout_s":47,"silence_ms":750})
+            self.assertEqual(x.activity_idle,47)
+            x._handle_stt_message({"text":"Goodbye","exclusive":True})
+            x._session_mode({})
             x._handle_stt_message({"text": "Goodbye", "study": True})
             events.on_exit_words.assert_not_called()
             await x._handle_tts_message({"state": "start", "output": "server_audio"})

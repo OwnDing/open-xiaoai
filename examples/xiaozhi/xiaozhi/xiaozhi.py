@@ -289,8 +289,9 @@ class XiaoZhi:
     def _session_mode(self, data):
         if not hasattr(self, "_normal_silence"):
             self._normal_silence = VAD.min_silence_duration
-        self.studying = data.get("mode") == "study"
-        VAD.min_silence_duration = data.get("silence_ms", 1700) if self.studying else self._normal_silence
+        self.exclusive = data.get("exclusive", data.get("mode") == "study") is True
+        self.activity_idle = max(5, min(120, int(data.get("idle_timeout_s", 55))))
+        VAD.min_silence_duration = max(300, min(3000, int(data.get("silence_ms", 1700)))) if self.exclusive else self._normal_silence
 
     @property
     def output_mode(self):
@@ -334,7 +335,7 @@ class XiaoZhi:
                 verification_code = re.search(r"验证码.*?(\d+)", text) or re.search(
                     r"控制面板.*?(\d+)", text
                 )
-                if verification_code and not getattr(self, "_study_turn", False):
+                if verification_code and not getattr(self, "_exclusive_turn", False):
                     self.config.update_config_file(
                         "VERIFICATION_CODE", verification_code.group(1)
                     )
@@ -388,8 +389,8 @@ class XiaoZhi:
         text = data.get("text", "")
         if text:
             print(f"💬 我说：{text}")
-            self._study_turn = bool(data.get("study"))
-            intent, _ = (None, None) if self._study_turn else exit_intent(text)
+            self._exclusive_turn = bool(data.get("exclusive", data.get("study")))
+            intent, _ = (None, None) if self._exclusive_turn else exit_intent(text)
             if intent == "now":
                 # The server answers "拜拜" too; that answer is not played.
                 self._tts_gate = True
@@ -421,7 +422,7 @@ class XiaoZhi:
     async def _on_audio_channel_closed(self):
         """音频通道关闭回调"""
         await self.abort_tts_output()
-        if getattr(self, "studying", False):
+        if getattr(self, "exclusive", False):
             self._session_mode({})
         self._turn_output = None
         self._pending_audio = None

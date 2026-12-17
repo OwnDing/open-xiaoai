@@ -21,7 +21,6 @@ class Service:
         self.token = token
         self.board_token = board_token
         self.bindings = {}
-        self.locks = {}
         self.cards = {}
         self.pending = {}
         self.report_token = os.getenv("STUDY_REPORT_TOKEN", "")
@@ -122,9 +121,18 @@ class Service:
                 self.send_summary(person)
         return result
 
-    def routes(self, app):
-        if self.token:
-            app.router.add_post("/study/qq", self.qq)
+    def routes(self, app, runtime=None):
+        if runtime is None:
+            from ..apps.catalog import build
+            from ..runtime_http import configure
+
+            runtime = build(self)
+            configure(app, runtime, self)
+
+            async def cleanup(_):
+                await runtime.close()
+
+            app.on_cleanup.append(cleanup)
         if self.report_token:
             app.router.add_get("/study/report", self.report)
         if self.board_token:
@@ -147,52 +155,26 @@ class Service:
         days = 7 if request.query.get("period") == "week" else 1
         return web.json_response({"summary": self.engine.store.report(person, days)})
 
-    async def qq(self, request):
-        if not self.authorized(request, self.token):
-            raise web.HTTPUnauthorized()
-        data = await request.json()
-        chat = str(data.get("chat", ""))
-        text = str(data.get("text", "")).strip()
+    async def qq_turn(self, key, chat, text):
         people = [
             n for n, p in self.profiles.items() if chat and chat in p.get("qq", [])
         ]
-        key = "qq:" + chat
-        if not people or len(text) > 4096:
-            raise web.HTTPForbidden()
-        async with self.locks.setdefault(key, asyncio.Lock()):
-            if not self.engine.route(key, text):
-                if data.get("active"):
-                    return web.json_response(
-                        {"reply": "连接已重置，请重新开始英语学习。", "active": False}
-                    )
-                return web.json_response({"reply": None})
-            person = people[0]
-            if text.startswith("导入词表 "):
-                person = text.splitlines()[0].split(" ", 1)[1].strip()
-                if person not in people:
-                    raise web.HTTPForbidden()
-                return web.json_response(
-                    {
-                        "reply": self.engine.store.import_words(
-                            person, text.splitlines()[1:]
-                        ),
-                        "active": key in self.engine.sessions,
-                    }
-                )
-            if text.startswith("查看学习报告 "):
-                person = text.split(" ", 1)[1].strip()
-                if person not in people:
-                    raise web.HTTPForbidden()
-                return web.json_response(
-                    {
-                        "reply": self.engine.store.report(person, 7),
-                        "active": key in self.engine.sessions,
-                    }
-                )
-            result = await self.engine.handle(
-                key, text, person, self.profiles[person].get("child", False), True
+        if not people:
+            raise PermissionError
+        person = people[0]
+        if text.startswith(("导入词表 ", "查看学习报告 ")):
+            person = text.splitlines()[0].split(" ", 1)[1].strip()
+            if person not in people:
+                raise PermissionError
+            reply = (
+                self.engine.store.import_words(person, text.splitlines()[1:])
+                if text.startswith("导入词表 ")
+                else self.engine.store.report(person, 7)
             )
-            return web.json_response({"reply": result.text, "active": result.active})
+            return Turn(reply, key in self.engine.sessions)
+        return await self.engine.handle(
+            key, text, person, self.profiles[person].get("child", False), True
+        )
 
     async def board(self, request):
         return web.Response(

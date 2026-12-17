@@ -372,7 +372,7 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(packets)
                 self.assertTrue(events[0]["study"])
                 self.assertEqual(events[1]["mode"], "study")
-                self.assertEqual(events[2]["output"], "server_audio")
+                self.assertEqual(next(e for e in events if e.get("state")=="start")["output"], "server_audio")
                 for phrase in ("Goodbye", "把客厅灯关了", "播放音乐", "打开电视", "再说一遍"):
                     await ask(phrase)
                 _, events = await ask("退出学习")

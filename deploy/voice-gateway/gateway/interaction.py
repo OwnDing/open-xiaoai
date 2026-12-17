@@ -1,14 +1,12 @@
 """Xiaozhi v1 compatibility lives here, including the legacy study flag."""
 
-from .runtime import InteractionProfile
-
 
 def transcript(text):
     return {"type": "stt", "text": text, "study": True, "exclusive": True}
 
 
-def mode(active=False, profile=InteractionProfile()):
-    if not active:
+def mode(active=False, profile=None):
+    if not active or not profile:
         return {"type": "session_mode", "mode": "normal"}
     return {
         "type": "session_mode",

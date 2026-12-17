@@ -17,7 +17,7 @@ sessions. The plugin keeps the last few QQ turns per chat as that history.
 
 Everything else is left to Hermes (return None): other platforms, groups,
 slash commands, images/voice/files, unpaired senders (they still get the
-pairing flow), and any turn the provider fails on.
+pairing flow). Once dispatched, failures cannot be replayed to another agent.
 
 Files: hermes.py is copied next to this file by install.sh; scene_run.py and
 ha.py are read from $HERMES_HOME/mcp/home_rules (installed for the MCP server).
@@ -28,6 +28,8 @@ import importlib.util
 import json
 import logging
 import os
+import sqlite3
+from contextlib import closing
 import sys
 import threading
 import time
@@ -169,7 +171,7 @@ class Guard:
         self._failed_at = 0.0
         self.history = History()
         self.locks = {}
-        self.study_chats = set()
+        self.pending = {}
 
     def provider(self):
         if self._provider is None and time.monotonic() - self._failed_at > 60:
@@ -189,25 +191,39 @@ class Guard:
         reply = "".join(part for part in provider.response(f"qq-{chat_id}", dialogue) if isinstance(part, str))
         return reply.strip()
 
-    def study(self, chat_id, text):
-        token = os.getenv("STUDY_TOKEN")
-        if not token or str(chat_id) not in os.getenv("STUDY_QQ_CHATS", "").split(","):
-            return None
-        # Ask the owner of the session on every bound DM, including after a
-        # plugin restart. A failed request must never replay speech to HA.
-        req = urllib.request.Request("http://voice-gateway:8003/study/qq",
-            data=json.dumps({"chat": str(chat_id), "text": text, "active": chat_id in self.study_chats}).encode(),
+    def route(self, chat_id, text, message_id, active):
+        token = os.getenv("XIAOQI_TOKEN") or os.getenv("STUDY_TOKEN")
+        chats = os.getenv("XIAOQI_QQ_CHATS") or os.getenv("STUDY_QQ_CHATS", "")
+        if not token or str(chat_id) not in chats.split(","):
+            return ("应用已暂停，请重新发送。" if active else None), False
+        req = urllib.request.Request("http://voice-gateway:8003/runtime/qq",
+            data=json.dumps({"chat": str(chat_id), "text": text, "id":message_id, "active":active}).encode(),
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
         try:
-            with urllib.request.urlopen(req, timeout=15) as response:
+            with urllib.request.urlopen(req, timeout=16) as response:
                 result = json.load(response)
-                if result.get("active"):
-                    self.study_chats.add(chat_id)
-                else:
-                    self.study_chats.discard(chat_id)
-                return result["reply"]
+                if result.get("status") == "claimed" and isinstance(result.get("reply"),str):
+                    return result["reply"], bool(result.get("active"))
+                if not active and result.get("status") == "unclaimed" and result.get("reply") is None:
+                    return None,False
         except Exception:
-            return "学习服务连接失败，为避免误操作，本次没有执行指令。"
+            pass
+        return "应用服务连接失败，为避免误操作，本次没有执行家庭指令。",True
+
+    def journal(self, chat, mid, *, finish=None):
+        # Persist only ids and routing flags. Reserve BEFORE dispatch, never replay an unknown result.
+        with closing(sqlite3.connect(self.history.path.with_suffix(".sqlite3"))) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS seen(chat,mid,at,PRIMARY KEY(chat,mid))")
+            db.execute("CREATE TABLE IF NOT EXISTS routing(chat PRIMARY KEY,active)")
+            if finish is not None:
+                db.execute("INSERT OR REPLACE INTO routing VALUES (?,?)",(chat,finish))
+                return
+            db.execute("DELETE FROM seen WHERE at < ?",(time.time()-86400,))
+            if not db.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)",(chat,mid,time.time())).rowcount:
+                return None
+            old = db.execute("SELECT active FROM routing WHERE chat=?",(chat,)).fetchone()
+            db.execute("INSERT OR REPLACE INTO routing VALUES (?,1)",(chat,))
+            return bool(old and old[0])
 
     async def on_dispatch(self, event=None, gateway=None, **_):
         try:
@@ -216,42 +232,50 @@ class Guard:
             source = event.source
             adapter = gateway._delivery_adapter_for(source)
             if adapter is None:
-                return None
+                return {"action":"skip"}
         except Exception:
-            logger.exception("[qq_guard] check failed; Hermes answers")
-            return None
+            logger.exception("[qq_guard] check failed")
+            return {"action":"skip"}
         chat_id, request = source.chat_id, event.text.strip()
         async with self.locks.setdefault(chat_id, asyncio.Lock()):
             try:
                 await adapter.send_typing(chat_id)
             except Exception:
                 pass
-            started = time.monotonic()
-            lesson = await asyncio.to_thread(self.study, chat_id, request)
-            if lesson is not None:
-                try:
-                    await adapter.send(chat_id, lesson, reply_to=event.message_id)
-                except Exception:
-                    logger.warning("[qq_guard] study reply not delivered")
-                return {"action": "skip", "reason": "answered by study coach"}
-            provider = self.provider()
-            if provider is None:
-                return None
+            mid = str(getattr(event,"message_id","") or "")
+            skip = {"action":"skip","reason":"handled by qq_guard"}
+            if not mid:
+                return skip
+            key = (chat_id,mid)
             try:
-                reply = await asyncio.to_thread(self.answer, provider, chat_id, request)
-            except Exception as e:
-                logger.warning("[qq_guard] guarded turn failed (%r); Hermes answers instead", e)
-                return None
-            reply = reply or EMPTY_REPLY
-            self.history.add(chat_id, request, reply)
-            result = await adapter.send(chat_id, reply, reply_to=event.message_id)
-            logger.info("[qq_guard] %s -> %s (%.1fs, sent=%s)", request[:40], reply[:60],
-                        time.monotonic() - started, getattr(result, "success", None))
-        return {"action": "skip", "reason": "answered by qq_guard"}
-
-
-_guard = Guard()
-
+                active = await asyncio.to_thread(self.journal,chat_id,mid)
+                if active is None:
+                    if key not in self.pending:
+                        return skip
+                    reply = self.pending[key]
+                else:
+                    reply, active = await asyncio.to_thread(self.route,chat_id,request,mid,active)
+                    if reply is None:
+                        provider = self.provider()
+                        if provider is None:
+                            await asyncio.to_thread(self.journal,chat_id,mid,finish=False)
+                            return None
+                        reply = await asyncio.to_thread(self.answer, provider, chat_id, request) or EMPTY_REPLY
+                        self.history.add(chat_id,request,reply)
+                    await asyncio.to_thread(self.journal,chat_id,mid,finish=active)
+            except Exception:
+                logger.warning("[qq_guard] outcome unknown, suppressing replay")
+                reply = "本次处理结果未知，请先核实。"
+            if len(self.pending)>=128:
+                self.pending.pop(next(iter(self.pending)))
+            self.pending[key] = reply
+            try:
+                result = await adapter.send(chat_id,reply,reply_to=event.message_id)
+                if getattr(result,"success",True):
+                    self.pending.pop(key,None)
+            except Exception:
+                logger.warning("[qq_guard] delivery failed")
+            return skip
 
 def register(ctx):
     ctx.register_hook("pre_gateway_dispatch", _guard.on_dispatch)
