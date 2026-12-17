@@ -15,3 +15,10 @@ xiaoqi:
   questions:
     - {ask: 书房温度多少, label: 书房温度, field: temperature, unit: 度, kind: sensor.temperature, scope: room/desk, devices: [desk]}
     - {ask: 上班路上堵吗, label: 预计通勤, field: minutes, unit: 分钟, kind: traffic.time, scope: member/parent/work, members: [parent]}
+  receivers:
+    inbox: {type: mock, member: parent, private: true}
+    desk: {type: mock, member: parent, private: false}
+  subscriptions:
+    - {id: early, enabled: false, type: commute, member: parent, target: inbox, source: commute, scope: member/parent/work, area: area/demo, weather: rain, arrival: "08:30", normal: 28, buffer: 10, quiet: ["22:00","07:00"]}
+    - {id: warm, enabled: false, type: sensor, member: parent, target: desk, source: room, scope: room/desk, kind: sensor.temperature, field: temperature, high: 29, reset: 27, hold: 30, message: 书房温度偏高。}
+    - {id: lesson, enabled: false, type: lesson, member: parent, target: inbox, student: child}

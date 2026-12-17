@@ -192,6 +192,7 @@ class Service:
                 else self.engine.store.report(person, 7)
             )
             return Turn(reply, key in self.engine.sessions)
+        self.bindings[key]=person
         return await self.engine.handle(
             key, text, person, self.profiles[person].get("child", False), True
         )

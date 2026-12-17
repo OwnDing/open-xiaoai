@@ -27,6 +27,7 @@ from .study.service import Service
 from .voiceprint import VoiceprintClient
 from .actions import Broker,actions
 from .perception.http import configured
+from .proactive import Proactive
 from .runtime.identity import Household
 
 logging.basicConfig(
@@ -92,6 +93,11 @@ class VoiceGatewayApp:
         self.hub = configured(settings)
         self.broker = Broker()
         self.runtime.query = self._query
+        self.proactive=Proactive(self.hub,self.runtime,settings,self._busy)
+
+    def _busy(self,target):
+        return any(s.session_id in self.runtime.sessions or s._listening or s.status_dict()["busy"]
+                   for s in self.registry.find(device_id=target))
 
     async def _query(self,turn):
         return await self.broker.query(turn) or await self.hub.query(turn)
@@ -117,6 +123,8 @@ class VoiceGatewayApp:
         app = web.Application()
         app.on_startup.append(self.broker.start)
         app.on_cleanup.append(self.broker.close)
+        app.on_startup.append(self.proactive.start)
+        app.on_cleanup.append(self.proactive.close)
         app.on_startup.append(self.hub.start)
         app.on_cleanup.append(self.hub.close)
         app.router.add_get("/health", self._http_health)
@@ -188,6 +196,7 @@ class VoiceGatewayApp:
         return web.json_response({"delivered": delivered, "busy": busy})
 
     async def close(self) -> None:
+        await self.proactive.close()
         await self.broker.close()
         await self.hub.close()
         await self.runtime.close()
