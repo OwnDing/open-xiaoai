@@ -25,6 +25,7 @@ from .llm import LLMBridge
 from .session import DeviceSession, SessionRegistry
 from .study.service import Service
 from .voiceprint import VoiceprintClient
+from .actions import Broker,actions
 from .perception.http import configured
 from .runtime.identity import Household
 
@@ -89,7 +90,11 @@ class VoiceGatewayApp:
         if self.study and settings.get("members"):
             self.study.household = self.runtime.household
         self.hub = configured(settings)
-        self.runtime.query = self.hub.query
+        self.broker = Broker()
+        self.runtime.query = self._query
+
+    async def _query(self,turn):
+        return await self.broker.query(turn) or await self.hub.query(turn)
 
     async def handle_ws(self, ws: Any, _path: str = "") -> None:
         device_id = _header(ws, "Device-Id")
@@ -110,6 +115,8 @@ class VoiceGatewayApp:
 
     def build_http_app(self) -> web.Application:
         app = web.Application()
+        app.on_startup.append(self.broker.start)
+        app.on_cleanup.append(self.broker.close)
         app.on_startup.append(self.hub.start)
         app.on_cleanup.append(self.hub.close)
         app.router.add_get("/health", self._http_health)
@@ -151,6 +158,8 @@ class VoiceGatewayApp:
 
     async def _http_announce(self, request: web.Request) -> web.Response:
         token = self.config.announce_token
+        if not token and actions.policy() is not None:
+            raise web.HTTPUnauthorized()
         if token:
             auth = request.headers.get("Authorization", "")
             expected = f"Bearer {token}"
@@ -179,6 +188,7 @@ class VoiceGatewayApp:
         return web.json_response({"delivered": delivered, "busy": busy})
 
     async def close(self) -> None:
+        await self.broker.close()
         await self.hub.close()
         await self.runtime.close()
         if self.study:

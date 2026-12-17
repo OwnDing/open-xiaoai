@@ -20,6 +20,10 @@ if [ -n "${STUDY_REPORT_TOKEN:-}" ]; then
     sed '/^mcp_servers:$/r /seed/profile/mcp/study_coach/config.fragment' \
         /seed/profile/config.yaml > "$HOME_DIR/config.yaml"
 fi
+if [ -n "${XIAOQI_POLICY:-}" ]; then
+    /opt/hermes/.venv/bin/python /seed/profile/restricted.py "$HOME_DIR/config.yaml" "$XIAOQI_POLICY" > "$HOME_DIR/config.restricted"
+    mv "$HOME_DIR/config.restricted" "$HOME_DIR/config.yaml"
+fi
 for server in home_rules home_history xiaoqi_music tv_control study_coach; do
     rm -rf "$HOME_DIR/mcp/$server"
     cp -R "/seed/profile/mcp/$server" "$HOME_DIR/mcp/"

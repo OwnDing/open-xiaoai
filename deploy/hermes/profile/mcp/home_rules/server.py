@@ -368,6 +368,29 @@ def home_rule_run(name: str) -> dict[str, Any]:
         return {"ok": False, "problems": [f"Home Assistant 出错：{e}"]}
 
 
+if os.getenv("XIAOQI_POLICY"):
+    from . import xq_actions
+
+    @server.tool()
+    def ha_call_service(entity_id: str, service: str, data: Optional[dict[str,Any]]=None) -> dict:
+        """Run one approved public device operation, e.g. service turn_on for light.demo."""
+        import re
+        if not re.fullmatch(r"[a-z0-9_]+[.][a-z0-9_]+",entity_id) or not re.fullmatch(r"[a-z0-9_]+",service):
+            return {"status":"denied"}
+        action=xq_actions.Action("ha."+entity_id.split(".")[0]+"."+service,entity_id,data or {})
+        def execute(a):
+            _ha().call(entity_id.split(".")[0],service,{**a.params,"entity_id":a.target})
+        receipt=xq_actions.gate.execute(xq_actions.now_context("mcp"),action,execute)
+        return {"status":receipt.status}
+
+    @server.tool()
+    def ha_get_state(entity_id:str) -> dict:
+        """Read current state for one public entity."""
+        if entity_id not in (xq_actions.policy() or {}).get("read",[]):
+            return {"status":"denied"}
+        return {"state":_ha().state(entity_id).get("state")}
+
+
 def main():
     try:
         ha = _ha()

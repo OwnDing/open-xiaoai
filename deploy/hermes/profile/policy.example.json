@@ -1,0 +1,17 @@
+{
+  "public": [
+    {"kind":"ha.light.turn_on","target":"light.demo"},
+    {"kind":"ha.light.turn_off","target":"light.demo"},
+    {"kind":"notify","target":"study.home"},
+    {"kind":"announce","target":"desk"}
+  ],
+  "read": ["light.demo"],
+  "media": {"music":["/music/play","/music/control","/music/command"],"tv":["/media"]},
+  "private": {
+    "parent":[{"name":"调温","kind":"ha.climate.set_temperature","target":"climate.demo","params":{"temperature":25}}]
+  },
+  "jobs": {
+    "night":{"enabled":false,"at":"22:00","owner":"parent","kind":"ha.light.turn_off","target":"light.demo"}
+  },
+  "schedule_grants":{"parent":[]}
+}

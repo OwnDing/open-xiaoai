@@ -89,12 +89,14 @@ def load_provider_module(provider_path=HERE / "hermes.py", home_rules=HERMES_HOM
         "core.providers": types.ModuleType("core.providers"),
         "core.providers.llm": types.ModuleType("core.providers.llm"),
         "core.providers.llm.base": types.SimpleNamespace(LLMProviderBase=object),
-        "ha": _load_module("qq_guard_ha", home_rules / "ha.py"),
+        "xq_actions": _load_module("xq_actions",home_rules / "xq_actions.py"),
         "scene_run": _load_module("qq_guard_scene_run", home_rules / "scene_run.py"),
     }
     saved = {name: sys.modules.get(name) for name in stubs}
     sys.modules.update(stubs)
     try:
+        saved["ha"] = sys.modules.get("ha")
+        sys.modules["ha"] = _load_module("qq_guard_ha", home_rules / "ha.py")
         return _load_module("qq_guard_provider", provider_path)
     finally:
         for name, module in saved.items():

@@ -71,7 +71,7 @@ def load_hermes_provider(provider_dir: Path, config: dict[str, Any], extra_dirs:
     # Pre-load optional sibling modules so hermes.py's fallback `import ha` /
     # `import scene_run` / `import voice_enroll` pick them up cleanly.
     search_dirs = [provider_dir, *[Path(d) for d in extra_dirs]]
-    sibling_names = ("ha", "scene_run", "voice_enroll")
+    sibling_names = ("xq_actions", "ha", "scene_run", "voice_enroll")
     loaded_siblings: list[str] = []
     for sib in sibling_names:
         sib_path = next((d / f"{sib}.py" for d in search_dirs if (d / f"{sib}.py").is_file()), None)

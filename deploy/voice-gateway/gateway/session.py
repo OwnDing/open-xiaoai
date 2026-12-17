@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from . import interaction
+from .actions import actions
 from .config import DeviceProfile, GatewayConfig
 from .health import AudioHealthSink
 from .llm import LLMBridge
@@ -623,6 +624,8 @@ class DeviceSession:
         if not clean or self._closed or self._listening or self.session_id in self.runtime.sessions:
             return False
         if self._turn_task is not None and not self._turn_task.done():
+            return False
+        if actions.gate.decision(actions.now_context("http"),actions.Action("announce",self.device_id,{}))!="allowed":
             return False
         abort = asyncio.Event()
         self._turn_abort = abort

@@ -54,6 +54,11 @@ import httpx
 from config.logger import setup_logging
 from core.providers.llm.base import LLMProviderBase
 
+try:
+    from . import xq_actions
+except ImportError:
+    import xq_actions
+
 try:  # home_rules' scene_run.py and ha.py, mounted next to this file.
     from . import ha as ha_client
     from . import scene_run
@@ -749,11 +754,18 @@ class MusicShortcut:
         if not MUSIC_HINT.search(request):
             return None
         try:
-            resp = self.client.post(f"{self.url}/music/command", json={"text": request}, timeout=self.timeout)
+            xq_actions.require(xq_actions.Action("music","/music/command",{"text":request}),"provider")
+        except PermissionError:
+            return "音乐控制未获授权。" if re.search("音乐|歌|暂停|下一首",request) else None
+        try:
+            resp = xq_actions.perform(xq_actions.Action("music","/music/command",{"text":request}),
+                lambda:self.client.post(f"{self.url}/music/command", json={"text": request}, timeout=self.timeout),"provider")
             resp.raise_for_status()
             data = resp.json()
         except Exception as e:
-            logger.bind(tag=TAG).warning(f"音乐请求没有送到桥接，交给模型: {e}")
+            if isinstance(e,TimeoutError) or "Timeout" in type(e).__name__:
+                return "音乐操作结果未知，请先核实。"
+            logger.bind(tag=TAG).warning("音乐桥接不可用")
             return None
         if not data.get("handled"):
             return None
@@ -946,6 +958,14 @@ class LLMProvider(LLMProviderBase):
         state["held"] = held
 
     def response(self, session_id, dialogue, **kwargs):
+        source="qq" if session_id and session_id.startswith("qq-") else "voice"
+        token=xq_actions.current.set(xq_actions.now_context(source))
+        try:
+            yield from self._respond(session_id,dialogue,**kwargs)
+        finally:
+            xq_actions.current.reset(token)
+
+    def _respond(self, session_id, dialogue, **kwargs):
         dialogue = [dict(message) for message in dialogue]
         for message in dialogue:
             message.setdefault("content", "")
@@ -1012,7 +1032,7 @@ class LLMProvider(LLMProviderBase):
         elif self.tool_guard and is_control_request(request):
             required, note, reason = None, RETRY_NOTE, "设备控制请求未调用工具"
         elif self.tool_guard and is_state_question(request):
-            required, note, reason = "ha_", STATE_RETRY_NOTE, "设备状态问题未查询"
+            required, note, reason = ("ha_", "mcp__home_rules__ha_"), STATE_RETRY_NOTE, "设备状态问题未查询"
         else:
             required = note = reason = None
         # "保存好了" needs no rule word while a scene or linkage is being taught or confirmed.

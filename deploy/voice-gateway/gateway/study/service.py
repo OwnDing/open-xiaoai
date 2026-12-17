@@ -33,6 +33,9 @@ class Service:
         self.engine.close()
 
     async def notify(self, message, secret):
+        from ..actions import actions
+        if actions.gate.decision(actions.now_context("notify"),actions.Action("notify","study.home",{}))!="allowed":
+            return
         try:
             async with httpx.AsyncClient(timeout=4) as client:
                 response = await client.post(

@@ -7,6 +7,12 @@ import urllib.parse
 import urllib.request
 
 
+try:
+    from . import xq_actions
+except ImportError:
+    import xq_actions
+
+
 class HAError(Exception):
     pass
 
@@ -18,6 +24,13 @@ class HomeAssistant:
         self.timeout = timeout
 
     def request(self, method, path, body=None, text=False):
+        try:
+            action=xq_actions.check_ha(self,method,path,body)
+            return xq_actions.perform(action,lambda:self._request(method,path,body,text))
+        except (ValueError,TypeError,KeyError,PermissionError) as exc:
+            raise HAError("操作未获授权") from exc
+
+    def _request(self,method,path,body,text):
         data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
         req = urllib.request.Request(
             self.url + path, data=data, method=method,

@@ -16,6 +16,7 @@ import urllib.request
 from urllib.parse import quote
 from typing import Any, Literal
 
+from home_rules import xq_actions
 from mcp.server.mcpserver import MCPServer
 
 INSTRUCTIONS = (
@@ -30,6 +31,15 @@ def _url():
 
 
 def _request(path, body=None, timeout=20):
+    if body is not None:
+        try:
+            return xq_actions.perform(xq_actions.Action("music",path,body),lambda:_send(path,body,timeout))
+        except PermissionError:
+            return {"ok":False,"error":"未获授权"}
+    return _send(path,body,timeout)
+
+
+def _send(path,body,timeout):
     data = None if body is None else json.dumps(body).encode("utf-8")
     request = urllib.request.Request(_url() + path, data=data,
                                      headers={"Content-Type": "application/json"})

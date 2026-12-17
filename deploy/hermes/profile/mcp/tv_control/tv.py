@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
+from home_rules import xq_actions
 from home_rules.ha import HAError, HomeAssistant
 
 IR_POWER = "button.miir_cn_ir_2102915700556705793_ir01_turn_on_a_2_5"
@@ -80,6 +81,15 @@ class TV:
 
     def helper(self, method, path, body=None, timeout=8):
         """One helper call; None when the helper does not answer (TV off, or helper not running)."""
+        if method != "GET":
+            try:
+                return xq_actions.perform(xq_actions.Action("tv",path,body or {}),
+                                          lambda:self._helper(method,path,body,timeout))
+            except PermissionError as exc:
+                raise TVError("未获授权") from exc
+        return self._helper(method,path,body,timeout)
+
+    def _helper(self,method,path,body,timeout):
         data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(self.url + path, data=data, method=method, headers={
             "Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
