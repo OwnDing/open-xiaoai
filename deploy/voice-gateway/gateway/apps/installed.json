@@ -1,1 +1,3 @@
-[]
+[
+  {"id":"arithmetic","starts":["开始口算","开始数学口算","继续口算","口算练习"],"requires":["storage.private"],"idle":300}
+]
