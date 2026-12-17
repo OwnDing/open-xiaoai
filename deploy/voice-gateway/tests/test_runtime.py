@@ -108,3 +108,76 @@ class Routing(unittest.IsolatedAsyncioTestCase):
         self.runtime.emit = lambda *_: 1 / 0
         self.assertEqual((await self.ask("小测试")).text, "done")
         self.assertIsNone(await self.ask("开灯"))
+
+    async def test_matcher_failure_and_quoted_objects(self):
+        for cmd in ("播放“青花瓷”", "打开「书房灯」", "以后我说“我回来了”就打开灯"):
+            self.assertIsNone(await self.ask(cmd))
+        self.assertIsNotNone(await self.ask("“我回来了”是什么意思"))
+        self.runtime.register(
+            Manifest("broken", ("故障应用",)), object, match=lambda _: 1 / 0
+        )
+        self.assertIsNone(await self.ask("打开灯"))
+        self.assertTrue((await self.ask("开始学习")).active)
+
+    async def test_disable_during_turn_drops_response(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def block(*args):
+            entered.set()
+            await release.wait()
+            return Reply("late", True, events=(("event", {}),))
+
+        app = AsyncMock()
+        app.handle.side_effect = block
+        events = []
+        self.runtime.emit = lambda *args: events.append(args)
+        self.runtime.register(
+            Manifest("test", ("启动测试",), emits=("event",)), lambda: app
+        )
+        task = asyncio.create_task(self.ask("启动测试"))
+        await entered.wait()
+        disabling = asyncio.create_task(self.runtime.disable("test"))
+        await asyncio.sleep(0)
+        release.set()
+        reply = await task
+        await disabling
+        self.assertFalse(reply.active)
+        self.assertFalse(events)
+
+    async def test_exit_keeps_english_summary(self):
+        from unittest.mock import Mock
+
+        self.service.send_summary = Mock()
+        await self.ask("开始学习")
+        self.assertFalse((await self.ask("退出")).active)
+        self.service.send_summary.assert_called_once_with("student")
+
+    async def test_tutor_rejects_home_endpoint_and_still_teaches_locally(self):
+        tutor = self.service.engine.tutor
+        tutor.model = "mock"
+        for endpoint in (
+            "http://hermes:8642/v1/chat/completions",
+            "https://agent.invalid/v1/chat/completions",
+        ):
+            tutor.endpoint = endpoint
+            tutor.isolate({"base_url": "https://agent.invalid/v1"})
+            self.assertFalse(tutor.endpoint)
+        self.assertTrue((await self.ask("开始英语学习")).active)
+        tutor.endpoint = "https://teacher.invalid/v1/chat/completions"
+        tutor.isolate({})
+        self.assertTrue(tutor.endpoint)
+
+    async def test_disabled_plugin_revokes_side_routes(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        app = web.Application()
+        self.service.board_token = self.service.report_token = "demo"
+        self.service.routes(app, self.runtime)
+        async with TestClient(TestServer(app)) as client:
+            await self.runtime.disable("english")
+            for path in ("card", "board", "report"):
+                resp = await client.get(
+                    "/study/" + path, headers={"Authorization": "Bearer demo"}
+                )
+                self.assertEqual(resp.status, 404)

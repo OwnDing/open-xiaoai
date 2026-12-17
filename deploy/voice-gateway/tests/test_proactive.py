@@ -142,3 +142,42 @@ class Morning(unittest.IsolatedAsyncioTestCase):
         (item,) = self.p.inbox
         self.assertEqual(item.text, "本次英语练习已完成。")
         self.assertNotIn("apple", str(self.hub.cache))
+
+    async def test_bad_optional_rule_and_private_sensor(self):
+        self.config["subscriptions"].extend(
+            [
+                {"enabled": True, "id": []},
+                {"enabled": True, "id": ["bad"]},
+                {"enabled": True, "id": "bad", "student": None},
+                {"enabled": True, "id": "x", "scope": []},
+            ]
+        )
+        p = Proactive(self.hub, self.runtime, self.config, gate=self.gate)
+        self.addAsyncCleanup(p.close)
+        await p.start()
+        self.assertIn("warm", p.rules)
+        p.rules["warm"].update(scope="member/child/data", hold=0)
+        self.hub.publish(
+            Observation(
+                "x",
+                "sensor.temperature",
+                "room",
+                "member/child/data",
+                self.now,
+                self.now,
+                self.now + 10,
+                {"temperature": 30},
+            )
+        )
+        p.tick()
+        self.assertFalse(p.inbox)
+
+    def test_must_stay_high_during_hold(self):
+        self.publish("room", {"temperature": 30})
+        self.p.tick()
+        self.now += 5
+        self.publish("room", {"temperature": 28})
+        self.p.tick()
+        self.now += 30
+        self.p.tick()
+        self.assertFalse(self.p.inbox)

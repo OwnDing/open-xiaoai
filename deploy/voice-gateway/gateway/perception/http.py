@@ -3,6 +3,8 @@
 import json
 import logging
 import os
+import math
+import re
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -41,6 +43,22 @@ class JsonFeed:
         self.minimum = max(0.1, float(cfg.get("minimum", 5)))
         self.timeout = max(0.05, min(10, float(cfg.get("timeout", 2))))
         self.ttl = float(cfg.get("ttl", 120))
+        if (
+            not all(
+                map(
+                    math.isfinite, (self.interval, self.minimum, self.timeout, self.ttl)
+                )
+            )
+            or self.ttl <= 0
+        ):
+            raise ValueError("invalid feed time")
+        window = cfg.get("window")
+        if window is not None and (
+            not isinstance(window, list)
+            or len(window) != 2
+            or not all(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", v) for v in window)
+        ):
+            raise ValueError("invalid window")
         self.url = cfg["url"]
         self.fields = cfg["fields"]
         self.zone = ZoneInfo(cfg.get("zone", "Asia/Shanghai"))
@@ -50,7 +68,8 @@ class JsonFeed:
         if not window:
             return True
         hm = datetime.fromtimestamp(now, self.zone).strftime("%H:%M")
-        return window[0] <= hm < window[1]
+        start, end = window
+        return start <= hm < end if start <= end else hm >= start or hm < end
 
     def parse(self, row, now):
         quality = row.get("quality", "valid")
@@ -147,6 +166,16 @@ def configured(config, clock=time.time):
                 "skipped source (%s)", type(exc).__name__
             )
     for q in config.get("questions", []):
-        if all(q.get(k) for k in ("ask", "kind", "scope", "field", "label")):
-            hub.questions[plain(q["ask"])] = q
+        if not isinstance(q, dict) or not isinstance(q.get("ask"), str):
+            continue
+        key = plain(q["ask"])
+        if not key:
+            continue
+        if key in hub.questions or not all(
+            isinstance(q.get(k), str) and q[k]
+            for k in ("kind", "scope", "field", "label")
+        ):
+            hub.questions[key] = {"blocked": True}
+        else:
+            hub.questions[key] = q
     return hub

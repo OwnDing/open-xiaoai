@@ -11,7 +11,8 @@ from ...runtime import InteractionProfile, Reply, plain
 
 def number(text):
     digits = "零一二三四五六七八九"
-    text = plain(text).removeprefix("答案是").replace("两", "二")
+    text = re.sub(r"\s+", "", text).rstrip("。！？!?，,").removesuffix(".")
+    text = text.removeprefix("答案是").replace("两", "二")
     if re.fullmatch(r"[0-9]{1,3}", text):
         return int(text)
     if len(text) == 1 and text in digits:
@@ -24,6 +25,8 @@ def number(text):
 class Arithmetic:
     def __init__(self, options):
         self.path = options["db"]
+        if not self.path or self.path == ":memory:":
+            raise ValueError("checkpoint database must be persistent")
         with closing(sqlite3.connect(self.path)) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS drills(endpoint TEXT PRIMARY KEY, progress TEXT)"
@@ -39,7 +42,9 @@ class Arithmetic:
             row = db.execute(
                 "SELECT progress FROM drills WHERE endpoint=?", (endpoint,)
             ).fetchone()
-            if not state or not row:
+            if state and not row:
+                return Reply("本轮已经结束，请重新开始口算。")
+            if not state:
                 if row and cmd == "继续口算":
                     progress = json.loads(row[0])
                 else:

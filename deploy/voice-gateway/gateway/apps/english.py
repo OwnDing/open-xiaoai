@@ -10,6 +10,7 @@ SPEC = Manifest(
     ("开始英语学习", "继续学英语"),
     TTL,
     speaker_hint=True,
+    handles_exit=True,
     requires=("storage.private",),
     emits=("english.lesson.completed.v1",),
 )

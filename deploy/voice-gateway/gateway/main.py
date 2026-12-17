@@ -90,6 +90,8 @@ class VoiceGatewayApp:
         self.registry = SessionRegistry()
         try:
             self.study = Service.configured()
+            if self.study:
+                self.study.engine.tutor.isolate(config.llm_config)
         except Exception as exc:
             log.warning("English unavailable (%s)", type(exc).__name__)
             self.study = None
@@ -105,7 +107,8 @@ class VoiceGatewayApp:
             self.runtime.household = Household(settings.get("members"))
         except (ValueError, AttributeError, TypeError):
             log.warning("Invalid member bindings, using anonymous context")
-        if self.study and settings.get("members"):
+        self.runtime.household.configured = "members" in settings
+        if self.study and self.runtime.household.configured:
             self.study.household = self.runtime.household
         self.hub = configured(settings)
         self.broker = Broker()

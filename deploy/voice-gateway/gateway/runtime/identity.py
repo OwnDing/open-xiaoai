@@ -29,12 +29,18 @@ class Evidence:
 
 class Household:
     def __init__(self, members=None):
+        self.configured = members is not None
         self.members = members or {}
         self.by_chat = {}
         self.by_voice = {}
         profiles = set()
         for mid, profile in self.members.items():
-            if not isinstance(mid, str) or not mid or not isinstance(profile, dict):
+            if (
+                not isinstance(mid, str)
+                or not mid
+                or "/" in mid
+                or not isinstance(profile, dict)
+            ):
                 raise ValueError("invalid member")
             for name in ("guardians", "qq", "voiceprints", "devices"):
                 values = profile.get(name, [])
@@ -56,6 +62,12 @@ class Household:
                     ):
                         raise ValueError("ambiguous member binding")
                     index[subject] = mid
+
+    def allows_voice(self, device):
+        return not self.configured or any(
+            p.get("voiceprints") and device in p.get("devices", [])
+            for p in self.members.values()
+        )
 
     def hint(self, evidence, turn_id, device, now=None):
         now = time.time() if now is None else now

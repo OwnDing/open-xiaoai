@@ -79,6 +79,8 @@ class DeviceSession:
         self._voices = {}
         self._generic_protocol = False
         self._cards = False
+        self._card_visible = False
+        self._capture_owner = None
         self.ws = ws
         self.config = config
         self.asr = asr
@@ -244,7 +246,9 @@ class DeviceSession:
         if msg_type == "listen":
             state = data.get("state")
             if state == "start":
+                owner = self.runtime.sessions.get(self.session_id)
                 await self._cancel_turn()
+                self._capture_owner = owner
                 self._opus_frames.clear()
                 self._listening = True
                 log.debug("listen start device=%s mode=%s", self.device_id, data.get("mode", "manual"))
@@ -252,13 +256,15 @@ class DeviceSession:
                 self._listening = False
                 frames = list(self._opus_frames)
                 self._opus_frames.clear()
+                owner, self._capture_owner = self._capture_owner, None
                 if frames:
-                    self._start_turn(self._run_audio_turn(frames))
+                    self._start_turn(self._run_audio_turn(frames, owner))
             elif state == "detect":
                 text = str(data.get("text") or "").strip()
                 if text:
+                    owner = self.runtime.sessions.get(self.session_id)
                     await self._cancel_turn()
-                    self._start_turn(self._run_text_turn(text))
+                    self._start_turn(self._run_text_turn(text, owner=owner))
             return
         if msg_type == "iot":
             return
@@ -271,6 +277,7 @@ class DeviceSession:
         self._turn_task = asyncio.create_task(coro)
 
     async def _cancel_turn(self) -> None:
+        self._capture_owner = None
         self._listening = False
         self._opus_frames.clear()
         self._turn_abort.set()
@@ -305,7 +312,7 @@ class DeviceSession:
             self._history = self._history[-limit:]
         self._history_at = time.monotonic()
 
-    async def _run_audio_turn(self, frames: list[bytes]) -> None:
+    async def _run_audio_turn(self, frames: list[bytes], owner=None) -> None:
         abort = self._turn_abort
         t0 = time.perf_counter()
         max_samples = int(self.config.max_audio_s * UPLINK_RATE)
@@ -323,7 +330,7 @@ class DeviceSession:
                     pcm16_to_wav(pcm, UPLINK_RATE), self.session_id, self.device_id, turn_id
                 )
             )
-            if self.voiceprint.enabled
+            if self.voiceprint.enabled and self.runtime.household.allows_voice(self.device_id)
             else None
         )
         speaker = ""
@@ -345,9 +352,9 @@ class DeviceSession:
             log.info("ASR empty device=%s frames=%d %.2fs", self.device_id, len(frames), asr_s)
             return
         log.info("ASR device=%s %.2fs (total %.2fs)", self.device_id, asr_s, time.perf_counter() - t0)
-        await self._run_text_turn(text, speaker, turn_id)
+        await self._run_text_turn(text, speaker, turn_id, owner)
 
-    async def _run_text_turn(self, text: str, speaker="", turn_id=None) -> None:
+    async def _run_text_turn(self, text: str, speaker="", turn_id=None, owner=None) -> None:
         abort = self._turn_abort
         started = time.perf_counter()
         self.turns += 1
@@ -372,7 +379,7 @@ class DeviceSession:
             marked = True
             await self.send_json(interaction.transcript(text, self._generic_protocol))
 
-        result = await self.runtime.dispatch(turn, claimed=claim, reset=self._reset_profile)
+        result = await self.runtime.dispatch(turn, claimed=claim, reset=self._reset_profile, expected=owner)
         if abort.is_set():
             return
         if result is not None:
@@ -429,15 +436,20 @@ class DeviceSession:
             turn.id,
         )
 
+    async def _card(self, text=""):
+        if self._cards and (text or self._card_visible):
+            self._card_visible = bool(text)
+            await self.send_json({"type": "card", "text": text, "ttl_s": 120 if text else 0})
+
     async def _reset_profile(self):
         await self.send_json(interaction.mode())
+        await self._card()
 
     async def _activity_reply(self, result, abort):
         state = {"tts_started": False}
         try:
             await self.send_json(interaction.mode(result.active, result.profile, self._generic_protocol))
-            if self._cards and result.card:
-                await self.send_json({"type": "card", "text": result.card, "ttl_s": 120})
+            await self._card(result.card if result.active else "")
             if not self.profile.server_audio and (
                 result.profile.audio_mode != "server_audio" or not result.profile.voices
             ):

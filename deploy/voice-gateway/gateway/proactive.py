@@ -44,6 +44,7 @@ class Proactive:
         self.pending = {}
         self.sent = {}
         self.rising = {}
+        self.latched = set()
         self.task = None
         self.queue = None
         self.handlers = {
@@ -51,11 +52,33 @@ class Proactive:
             "sensor": self.sensor,
             "lesson": self.lesson,
         }
-        self.rules = {
-            r["id"]: r
-            for r in config.get("subscriptions", [])
-            if isinstance(r, dict) and r.get("enabled") is True and r.get("id")
-        }
+        self.rules = {}
+        seen = set()
+        for r in config.get("subscriptions", []):
+            if not isinstance(r, dict) or r.get("enabled") is not True:
+                continue
+            if not all(
+                isinstance(r.get(k, ""), str)
+                for k in (
+                    "scope",
+                    "area",
+                    "student",
+                    "kind",
+                    "id",
+                    "type",
+                    "target",
+                    "member",
+                )
+            ):
+                continue
+            key = r.get("id")
+            if not key or r.get("type") not in self.handlers:
+                continue
+            if key in seen:
+                self.rules.pop(key, None)
+                continue
+            seen.add(key)
+            self.rules[key] = r
 
     def emit(self, event_id, kind, data):
         person = next(
@@ -116,18 +139,22 @@ class Proactive:
     def sensor(self, r, now):
         row = self.one(r["kind"], r["scope"], r["source"])
         key = r["id"]
-        if not row:
-            self.rising.pop(key, None)
-            return
-        value = float(row.value[r["field"]])
+        try:
+            value = float(row.value[r["field"]]) if row else math.nan
+        except (TypeError, ValueError, KeyError):
+            value = math.nan
         if not math.isfinite(value) or value <= r["reset"]:
             self.rising.pop(key, None)
+            self.latched.discard(key)
             return
-        if value >= r["high"]:
-            self.rising.setdefault(key, now.timestamp())
-        if key in self.rising:
-            since = self.rising[key]
-            yield str(since), r["message"], since + r.get("hold", 0), row.expires_at
+        if value < r["high"] and key not in self.latched:
+            self.rising.pop(key, None)
+            return
+        since = self.rising.setdefault(key, now.timestamp())
+        due = since + r.get("hold", 0)
+        if now.timestamp() >= due:
+            self.latched.add(key)
+        yield str(since), r["message"], due, row.expires_at
 
     def lesson(self, r, now):
         if not self.runtime.household.can_report(r["member"], r["student"]):
@@ -145,7 +172,7 @@ class Proactive:
         for key, r in self.rules.items():
             try:
                 if (
-                    not r.get("enabled")
+                    r.get("enabled") is not True
                     or r["member"] not in self.runtime.household.members
                 ):
                     continue
@@ -155,7 +182,12 @@ class Proactive:
                     or channel.get("type") != "mock"
                 ):
                     continue
-                if r["type"] != "sensor" and channel.get("private") is not True:
+                personal = r.get("scope", "").startswith("member/")
+                if personal and r["scope"].split("/")[1] != r["member"]:
+                    continue
+                if (personal or r["type"] != "sensor") and channel.get(
+                    "private"
+                ) is not True:
                     continue
                 now = datetime.fromtimestamp(
                     ts, ZoneInfo(r.get("zone", "Asia/Shanghai"))

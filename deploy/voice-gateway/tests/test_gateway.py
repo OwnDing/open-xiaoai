@@ -617,6 +617,28 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
         finally:
             await app.close()
 
+    async def test_activity_expires_while_listening(self):
+        from gateway.runtime import Manifest, Reply
+        from unittest.mock import AsyncMock
+        app = AsyncMock()
+        app.handle.return_value = Reply("请回答", active=True, card="question")
+        self.app.runtime.register(Manifest("game", ("开始游戏",)), lambda: app)
+        ws, sid = await self._connect("desk", {"interaction":1, "card":True})
+        async with ws:
+            (session,) = self.app.registry.find(device_id="desk")
+            await session._run_text_turn("开始游戏")
+            await session._on_text(json.dumps({"type":"listen","state":"start"}))
+            await self.app.runtime.disable("game")
+            with patch.object(session._decoder, "decode_frames", return_value=bytes(4096)):
+                session._opus_frames.append(b"synthetic")
+                await session._on_text(json.dumps({"type":"listen","state":"stop"}))
+                await session._turn_task
+            self.assertEqual(self.llm_provider.calls, [])
+            frames = []
+            while len([f for f in frames if f.get("state")=="stop"])<2:
+                frames.append(json.loads(await asyncio.wait_for(ws.recv(), 2)))
+            self.assertTrue(any(f["type"]=="card" and not f["text"] for f in frames))
+
     async def test_abort_cancels_slow_turn(self):
         import time as _time
 

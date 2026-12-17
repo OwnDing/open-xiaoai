@@ -74,3 +74,22 @@ class Extension(unittest.IsolatedAsyncioTestCase):
             self.assertIn("第2题", replies[0]["reply"])
             await self.runtime.disconnect("qq:one")
             self.assertIn("重置", (await ask("c", "开灯", True))["reply"])
+
+    async def test_malformed_number_does_not_advance(self):
+        async def ask(text):
+            return await self.runtime.dispatch(Turn("s", text, device="desk"))
+
+        await ask("开始口算")
+        for text in ("-8", "0.8", "1+1", "8/2"):
+            self.assertIn("第1题", (await ask(text)).text)
+        self.assertIn("答对", (await ask("答案是八。")).text)
+
+    async def test_disable_unrelated_app_does_not_lose_receipts(self):
+        async def ask(text, mid):
+            return await self.runtime.dispatch(Turn("qq:one", text, "qq", "one", mid))
+
+        await ask("开始口算", "a")
+        answer = await ask("八", "b")
+        await self.runtime.disable("english")
+        self.assertEqual(await ask("八", "b"), answer)
+        self.assertIn("第3题", (await ask("二", "c")).text)

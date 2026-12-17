@@ -106,6 +106,27 @@ class Tutor:
             os.getenv("STUDY_MODEL", ""),
         )
 
+    def isolate(self, config):
+        """Reject accidental reuse of the household agent as the tutor."""
+        if not self.endpoint:
+            return
+        home = config.get("base_url") or config.get("url") or "http://hermes:8642/v1"
+        try:
+            url = httpx.URL(self.endpoint)
+            agent = httpx.URL(home)
+            if (
+                url.scheme not in ("https", "http")
+                or not url.host
+                or url.host.rstrip(".") == "hermes"
+                or url.port == 8642
+                or (url.host.rstrip("."), url.port)
+                == (agent.host.rstrip("."), agent.port)
+                or self.model == "xiaoqi-home"
+            ):
+                self.endpoint = ""
+        except (httpx.InvalidURL, TypeError, ValueError):
+            self.endpoint = ""
+
     async def reply(self, instruction, messages):
         try:
             return await asyncio.wait_for(self._request(instruction, messages), 12)

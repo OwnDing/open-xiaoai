@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import math
 import logging
 import re
 import time
@@ -79,6 +81,7 @@ class Manifest:
     chats: tuple[str, ...] | None = None
     emits: tuple[str, ...] = ()
     speaker_hint: bool = False
+    handles_exit: bool = False
 
 
 class Activity(Protocol):
@@ -129,12 +132,25 @@ class Runtime:
             return False
 
     def register(self, spec, factory, *, match=None, enabled=True, grants=()):
+        for values in (
+            spec.starts,
+            spec.requires,
+            spec.emits,
+            spec.devices,
+            spec.chats,
+        ):
+            if values is not None and (
+                not isinstance(values, (list, tuple))
+                or not all(isinstance(v, str) and v for v in values)
+            ):
+                raise ValueError("invalid manifest list")
         starts = {plain(s) for s in spec.starts}
         if (
             not spec.id
             or spec.id in self.entries
             or "" in starts
             or not starts
+            or not math.isfinite(spec.idle)
             or spec.idle <= 0
         ):
             raise ValueError("invalid or duplicate manifest")
@@ -153,10 +169,16 @@ class Runtime:
     def candidates(self, text):
         token = plain(text)
         for entry in self.entries.values():
-            if token in map(plain, entry.spec.starts) or (
-                entry.match and entry.match(text)
-            ):
+            if token in map(plain, entry.spec.starts):
                 yield entry
+            elif entry.match:
+                try:
+                    if entry.match(text):
+                        yield entry
+                except Exception as exc:
+                    log.warning(
+                        "matcher %s unavailable (%s)", entry.spec.id, type(exc).__name__
+                    )
 
     def _lock(self, key):
         return self.locks.setdefault(key, asyncio.Lock())
@@ -195,7 +217,9 @@ class Runtime:
                         await self._end(key, "disabled")
         shutdown = getattr(entry.app, "shutdown", None)
         entry.app = None
-        self.recent.clear()
+        for token, (at, identity, owner, reply) in self.recent.items():
+            if owner is entry:
+                self.recent[token] = (at, identity, None, Reply("应用已停用。"))
         if shutdown:
             try:
                 async with asyncio.timeout(1):
@@ -216,30 +240,48 @@ class Runtime:
 
     async def dispatch(self, turn: Turn, *, claimed=None, reset=None, expected=False):
         """Only None permits household fallback. Claim before the first plugin await."""
+        owner = (
+            expected if isinstance(expected, Session) else self.sessions.get(turn.key)
+        )
         async with self._lock(turn.key):
             token = (turn.key, turn.id)
-            if token in self.recent:
-                return self.recent[token]
-            reply = await self._route(turn, claimed, reset, expected)
+            identity = (
+                turn.member,
+                turn.device,
+                hashlib.sha256(turn.text.encode()).digest(),
+            )
+            if turn.source == "qq" and token in self.recent:
+                at, old, _, reply = self.recent[token]
+                if time.monotonic() - at < 900:
+                    return (
+                        reply
+                        if old == identity
+                        else Reply("消息编号冲突。", denied=True)
+                    )
+                del self.recent[token]
+            if owner and owner is not self.sessions.get(turn.key):
+                return Reply("会话已重置，请重新开始。")
+            session = self.sessions.get(turn.key)
+            if not session and expected:
+                return Reply("会话已重置，请重新开始。")
+            hits = [] if session else list(self.candidates(turn.text))
+            reply = await self._route(turn, claimed, reset, session, hits)
             if reply is not None and turn.source == "qq":
-                self.recent[token] = reply
+                entry = (
+                    session.entry if session else hits[0] if len(hits) == 1 else None
+                )
+                self.recent[token] = (time.monotonic(), identity, entry, reply)
                 if len(self.recent) > 512:
                     self.recent.popitem(last=False)
             return reply
 
-    async def _route(self, turn, claimed, reset, expected):
+    async def _route(self, turn, claimed, reset, session, hits):
         key = turn.key
-        session = self.sessions.get(key)
         if not session:
-            try:
-                hits = list(self.candidates(turn.text))
-            except Exception:
-                return Reply("应用入口暂时不可用，请重试。")
             if not hits:
-                if expected:
-                    return Reply("会话已重置，请重新开始。")
                 if re.search(
-                    r"假如|假设|比如说|练习说|翻译|[“「\"]", turn.text
+                    r'假如|假设|比如说|练习说|翻译|这句话|什么意思|^(?:你好)?(?:小七)?[“「"]',
+                    turn.text,
                 ) and re.search("开|关|播放|执行|回来了|启动|切换|解锁", turn.text):
                     return Reply("这是在举例吗？需要操作时请单独说指令。")
                 if self.query:
@@ -268,15 +310,19 @@ class Runtime:
                 return Reply("应用正在关闭。")
             if claimed:
                 await claimed()
-            if plain(turn.text).startswith(
-                ("取消应用", "退出应用", "取消当前应用")
-            ) or plain(turn.text) in ("取消", "退出"):
+            if (
+                plain(turn.text).startswith(("取消应用", "退出应用", "取消当前应用"))
+                or plain(turn.text) == "取消"
+                or (plain(turn.text) == "退出" and not session.entry.spec.handles_exit)
+            ):
                 await self._end(key, "cancel")
                 return Reply("已退出。")
             if time.monotonic() >= turn.deadline:
                 raise TimeoutError
             async with asyncio.timeout_at(turn.deadline):
                 reply = await session.entry.app.handle(turn, session.state)
+            if not session.entry.enabled:
+                return Reply("应用已停用。")
             if not isinstance(reply, Reply) or not isinstance(reply.text, str):
                 raise ValueError("bad reply")
             if asyncio.current_task().cancelling():
@@ -289,7 +335,13 @@ class Runtime:
             for kind, data in reply.events:
                 if self.emit and kind in session.entry.spec.emits:
                     try:
-                        self.emit(turn.id, kind, data)
+                        self.emit(
+                            hashlib.sha256(
+                                repr((turn.key, turn.id)).encode()
+                            ).hexdigest(),
+                            kind,
+                            data,
+                        )
                     except Exception as exc:
                         log.warning("event dispatch failed (%s)", type(exc).__name__)
             return reply

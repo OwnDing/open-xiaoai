@@ -139,6 +139,7 @@ class Service:
         finally:
             allow_report.reset(token)
         if result.active:
+            self.cards.pop(key, None)
             if result.card:
                 self.cards[key] = (time.monotonic(), device, result.card)
         else:
@@ -159,11 +160,18 @@ class Service:
                 await runtime.close()
 
             app.on_cleanup.append(cleanup)
+        def enabled(handler):
+            async def checked(request):
+                if not runtime.entries["english"].enabled:
+                    raise web.HTTPNotFound()
+                return await handler(request)
+            return checked
+
         if self.report_token:
-            app.router.add_get("/study/report", self.report)
+            app.router.add_get("/study/report", enabled(self.report))
         if self.board_token:
-            app.router.add_get("/study/board", self.board)
-            app.router.add_get("/study/card", self.card)
+            app.router.add_get("/study/board", enabled(self.board))
+            app.router.add_get("/study/card", enabled(self.card))
 
     @staticmethod
     def authorized(request, token):

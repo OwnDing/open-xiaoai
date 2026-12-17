@@ -59,6 +59,7 @@ class VoiceprintClient:
                 data=form,
                 headers=headers,
                 timeout=timeout,
+                allow_redirects=False,
             ) as resp:
                 if resp.status != 200:
                     raise RuntimeError(f"HTTP {resp.status}")

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import time
 from copy import deepcopy
 from dataclasses import replace
@@ -21,7 +22,14 @@ class Hub:
         self.questions = {}
 
     def add(self, source):
-        if source.name in self.sources:
+        if (
+            source.name in self.sources
+            or source.name == "runtime"
+            or not all(
+                isinstance(v, str) and v
+                for v in (source.name, source.kind, source.scope)
+            )
+        ):
             raise ValueError("duplicate source")
         self.sources[source.name] = source
         self.gates[source.name] = asyncio.Lock()
@@ -37,6 +45,21 @@ class Hub:
     def publish(self, item: Observation):
         key = (item.source, item.kind, item.scope, item.id)
         old = self.cache.get(key)
+        if (
+            not all(
+                math.isfinite(t)
+                for t in (
+                    item.observed_at,
+                    item.received_at,
+                    item.expires_at,
+                    item.effective_at,
+                )
+            )
+            or item.observed_at > self.clock()
+        ):
+            return False
+        if old and old.quality == "withdrawn" and item.revision <= old.revision:
+            return False
         if old and (item.revision, item.observed_at) < (old.revision, old.observed_at):
             return False
         if old and (item.revision, item.observed_at) == (old.revision, old.observed_at):
@@ -67,6 +90,15 @@ class Hub:
             and v.observed_at <= now
         ]
 
+    def offline(self, name, present=()):
+        for item in list(self.cache.values()):
+            if (
+                item.source == name
+                and item.quality == "valid"
+                and item.id not in present
+            ):
+                self.publish(replace(item, quality="offline", received_at=self.clock()))
+
     async def refresh(self, source):
         name = source.name
         async with self.gates[name]:
@@ -75,7 +107,7 @@ class Hub:
                 return
             try:
                 async with asyncio.timeout(source.timeout):
-                    items = await source.snapshot()
+                    items = list(await source.snapshot())
                 for item in items:
                     if (
                         item.scope != source.scope
@@ -83,7 +115,10 @@ class Hub:
                         or name != item.source
                     ):
                         raise ValueError("unbound source")
+                # A snapshot is a full replacement, a push is a delta.
+                for item in items:
                     self.publish(item)
+                self.offline(name, {item.id for item in items})
                 self.retry[name] = (self.clock() + source.minimum, 0)
             except Exception as exc:
                 logging.getLogger(__name__).warning(
@@ -93,11 +128,7 @@ class Hub:
                     self.clock() + max(source.minimum, min(300, 2 ** min(errors, 8))),
                     errors + 1,
                 )
-                for item in list(self.cache.values()):
-                    if item.source == name and item.quality == "valid":
-                        self.publish(
-                            replace(item, quality="offline", received_at=self.clock())
-                        )
+                self.offline(name)
 
     async def snapshot(self, kind, scope, allowed):
         if (kind, scope) not in allowed:
@@ -115,16 +146,24 @@ class Hub:
         q = self.questions.get(plain(turn.text))
         if not q:
             return None
-        if not (
-            (turn.source == "voice" and turn.device in q.get("devices", []))
+        scope = q.get("scope", "")
+        kind = q.get("kind")
+        if turn.source == "voice":
+            subject, allowed = turn.device, q.get("devices")
+        elif turn.source == "qq":
+            subject, allowed = turn.member, q.get("members")
+        else:
+            return Reply("当前渠道无权查询。")
+        if (
+            not subject
+            or not isinstance(allowed, list)
+            or subject not in allowed
             or (
-                turn.source == "qq"
-                and turn.member
-                and turn.member in q.get("members", [])
+                scope.startswith("member/")
+                and (turn.source != "qq" or scope.split("/")[1] != subject)
             )
         ):
             return Reply("当前渠道无权查询。")
-        kind, scope = q["kind"], q["scope"]
         rows = await self.snapshot(kind, scope, {(kind, scope)})
         if not rows:
             return Reply("暂无有效数据。")
@@ -151,7 +190,8 @@ class Hub:
                             cursor = item.id
                 except Exception:
                     logging.getLogger(__name__).warning("subscription disconnected")
-                await asyncio.sleep(source.minimum)
+                self.offline(source.name)
+                await asyncio.sleep(max(0.1, source.minimum))
         while True:
             if source.in_window(self.clock()):
                 await self.refresh(source)
@@ -159,7 +199,7 @@ class Hub:
 
     async def start(self, *_):
         for source in self.sources.values():
-            if source.interval > 0 or hasattr(source, "subscribe"):
+            if hasattr(source, "subscribe") or source.interval > 0:
                 self.tasks.add(asyncio.create_task(self._run(source)))
 
     async def close(self, *_):

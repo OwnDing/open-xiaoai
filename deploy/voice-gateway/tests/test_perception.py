@@ -158,3 +158,62 @@ class Perception(unittest.IsolatedAsyncioTestCase):
             await service.qq_turn("qq:guest", "guest", "英语周报")
         result = await service.qq_turn("qq:demo-private", "demo-private", "英语周报")
         self.assertNotIn("私聊", result.text)
+
+    async def test_private_scope_and_string_acl(self):
+        q = self.hub.questions["上班路上堵吗"]
+        for acl in ("parent", ["par"]):
+            q.update(members=acl, devices=["desk"])
+            for turn in [
+                Turn("s", "上班路上堵吗", "qq", member="par"),
+                Turn("s", "上班路上堵吗", device="desk"),
+            ]:
+                self.assertIn("无权", (await self.hub.query(turn)).text)
+        self.assertFalse(self.requests)
+
+    async def test_empty_snapshot_and_withdrawn_revision(self):
+        source = self.hub.sources["commute"]
+        await self.hub.refresh(source)
+        (item,) = self.hub.latest(source.kind, source.scope)
+        self.rows["traffic"] = []
+        self.now += 6
+        await self.hub.refresh(source)
+        self.assertFalse(self.hub.latest(source.kind, source.scope))
+        self.hub.publish(replace(item, quality="withdrawn", revision=1))
+        self.assertFalse(
+            self.hub.publish(replace(item, observed_at=self.now, revision=1))
+        )
+
+    async def test_invalid_optional_source_and_duplicate_prompt(self):
+        q = self.hub.questions["上班路上堵吗"]
+        bad = dict(self.hub.sources["commute"].cfg, name="runtime")
+        hub = configured(
+            {
+                "sources": [bad],
+                "questions": [
+                    dict(q, ask=5),
+                    q,
+                    dict(q, scope="room/desk", devices=["desk"]),
+                ],
+            }
+        )
+        self.assertNotIn("runtime", hub.sources)
+        self.assertIn(
+            "无权", (await hub.query(Turn("s", "上班路上堵吗", device="desk"))).text
+        )
+
+    async def test_push_disconnect_invalidates_data(self):
+        class Push:
+            name, kind, scope, minimum = "push", "occupied", "desk", 60
+
+            async def subscribe(self, cursor):
+                yield Observation(
+                    "a", self.kind, self.name, self.scope, 1000, 1000, 1020, {}
+                )
+                raise ConnectionError
+
+        h = configured({}, lambda: self.now)
+        h.add(Push())
+        self.addAsyncCleanup(h.close)
+        await h.start()
+        await asyncio.sleep(0)
+        self.assertFalse(h.latest("occupied", "desk"))
