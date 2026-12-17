@@ -20,6 +20,13 @@
 | `8000` | 小智兼容 WebSocket（`ws://<host>:18000/xiaozhi/v1/`） |
 | `8003` | HTTP 控制接口：`GET /health`、`GET /status`、`POST /announce` |
 
+## v2 终端接入
+
+沿用小爱和 PC 现有 WebSocket 的 `Device-Id` 与 `Authorization: Bearer …`。配置 `XIAOQI_DEVICE_TOKENS` 为设备 ID 到独立令牌的 JSON 对象，例如 `{"desk":"<书房专用随机令牌>","hall":"<客厅专用随机令牌>"}`。示例是占位符。设备 ID 必须与请求头完全一致，每台终端使用不同的私密随机值。令牌只放在部署环境和对应终端。跨不可信网络时需使用加密传输。
+
+- 只要设置了 `XIAOQI_POLICY`，即使策略文件损坏，网关也要求配置设备令牌。缺少、重复、格式错误或验证失败的连接会在建立语音会话前以 1008 关闭。启用设备校验后 /status 不显示最近转写和回答。
+- 两项均未配置时保留旧版可信局域网接入方式。此时 Device-Id 可以自报，不能以其作为私密身份凭据。主动播报使用独立 `GATEWAY_ANNOUNCE_TOKEN`。参见[受限模式审计](../../docs/v2-actions.md)。
+
 ## 主动播报接口（`POST /announce`）
 
 ```bash

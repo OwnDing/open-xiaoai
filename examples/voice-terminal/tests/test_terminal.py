@@ -248,3 +248,22 @@ def test_generic_profile_clamps_and_resets(config):
     assert terminal._events.get_nowait().kind == "stt"
     terminal._on_json({"type":"session_mode","mode":"normal"})
     assert config.vad.min_silence_ms == original
+
+
+def test_private_turn_does_not_reach_control_status_or_logs(config, caplog):
+    terminal, _ = make_terminal(config)
+    caplog.set_level("INFO")
+    terminal._on_json({"type":"stt","text":"private answer","exclusive":True})
+    terminal._on_json({"type":"session_mode","mode":"normal"})
+    terminal._dialog = object()
+    terminal._on_json({"type":"tts","state":"start"})
+    terminal._on_json({"type":"tts","state":"sentence_start","text":"private report"})
+    assert not terminal.stats["last_stt"] and not terminal.stats["last_reply"]
+    assert "private" not in caplog.text
+
+
+def test_invalid_profile_falls_back_to_normal(config):
+    terminal, _ = make_terminal(config)
+    original = config.vad.min_silence_ms, config.session.idle_timeout_s
+    terminal._on_json({"type":"session_mode","exclusive":True,"idle_timeout_s":None,"silence_ms":"bad"})
+    assert (config.vad.min_silence_ms,config.session.idle_timeout_s)==original

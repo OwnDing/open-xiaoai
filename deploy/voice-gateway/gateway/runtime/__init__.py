@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import math
 import logging
+import math
 import re
 import time
 import uuid
@@ -103,6 +103,8 @@ class Session:
     state: object = None
     timer: asyncio.TimerHandle | None = None
     reset: Callable | None = None
+    profile: InteractionProfile = InteractionProfile()
+    card: str = ""
 
 
 def plain(text):
@@ -132,6 +134,8 @@ class Runtime:
             return False
 
     def register(self, spec, factory, *, match=None, enabled=True, grants=()):
+        if any(v is None for v in (spec.starts, spec.requires, spec.emits)):
+            raise ValueError("missing manifest list")
         for values in (
             spec.starts,
             spec.requires,
@@ -317,6 +321,14 @@ class Runtime:
                 return Reply("应用正在关闭。")
             if claimed:
                 await claimed()
+            if plain(turn.text) in ("停止播放", "停止播报"):
+                return Reply(
+                    "已停止播放。" if turn.source == "qq" else "",
+                    True,
+                    session.state,
+                    card=session.card,
+                    profile=session.profile,
+                )
             if (
                 plain(turn.text).startswith(("取消应用", "退出应用", "取消当前应用"))
                 or plain(turn.text) == "取消"
@@ -330,13 +342,32 @@ class Runtime:
                 reply = await session.entry.app.handle(turn, session.state)
             if not session.entry.enabled:
                 return Reply("应用已停用。")
-            if not isinstance(reply, Reply) or not isinstance(reply.text, str):
+            # Check the entire response before releasing an exclusive claim.
+            if (
+                not isinstance(reply, Reply)
+                or not isinstance(reply.text, str)
+                or not isinstance(reply.active, bool)
+                or not isinstance(reply.card, str)
+                or not isinstance(reply.profile, InteractionProfile)
+                or not isinstance(reply.events, (tuple, list))
+                or not all(
+                    isinstance(kind, str) and isinstance(data, dict)
+                    for kind, data in reply.events
+                )
+            ):
                 raise ValueError("bad reply")
+            profile = reply.profile
+            if not all(
+                type(v) is int
+                for v in (profile.silence_ms, profile.idle_timeout_s, profile.rate)
+            ):
+                raise ValueError("bad interaction profile")
             if asyncio.current_task().cancelling():
                 raise asyncio.CancelledError
             if time.monotonic() > turn.deadline:
                 raise TimeoutError
             session.state = reply.state
+            session.profile, session.card = reply.profile, reply.card
             if not reply.active:
                 await self._end(key, "finished")
             for kind, data in reply.events:
@@ -352,11 +383,19 @@ class Runtime:
                     except Exception as exc:
                         log.warning("event dispatch failed (%s)", type(exc).__name__)
             return reply
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
+            if asyncio.current_task().cancelling():
+                raise
             log.warning(
                 "activity %s failed (%s)", session.entry.spec.id, type(exc).__name__
             )
-            return Reply("应用暂时不可用，请重试或说退出应用。", True, session.state)
+            return Reply(
+                "应用暂时不可用，请重试或说退出应用。",
+                True,
+                session.state,
+                card=session.card,
+                profile=session.profile,
+            )
         finally:
             if self.sessions.get(key) is session:
                 timer = asyncio.get_running_loop().call_later(

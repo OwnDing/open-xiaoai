@@ -156,7 +156,7 @@ class XiaoAI:
                     print("🔥 唤醒小爱")
                     EventManager.on_interrupt()
                 elif text and line.get("payload", {}).get("is_final"):
-                    print(f"🔥 收到指令: {text}")
+                    print("🔥 收到语音指令")
                     await EventManager.wakeup(text, "xiaoai")
         elif event_type == "playing":
             get_speaker().status = event_data.lower()

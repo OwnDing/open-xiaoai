@@ -126,6 +126,13 @@ class VoiceGatewayApp:
 
     async def handle_ws(self, ws: Any, _path: str = "") -> None:
         device_id = _header(ws, "Device-Id")
+        if self.config.device_tokens is not None:
+            token = self.config.device_tokens.get(device_id)
+            if not token or not hmac.compare_digest(
+                _header(ws, "Authorization").encode(), ("Bearer " + token).encode()
+            ):
+                await ws.close(code=1008, reason="device not authorized")
+                return
         client_id = _header(ws, "Client-Id")
         session = DeviceSession(
             ws=ws,
@@ -170,6 +177,11 @@ class VoiceGatewayApp:
         )
 
     async def _http_status(self, _request: web.Request) -> web.Response:
+        devices = [s.status_dict() for s in self.registry.all()]
+        if self.config.device_tokens is not None:
+            for device in devices:
+                device.pop("last_stt", None)
+                device.pop("last_reply", None)
         return web.json_response(
             {
                 "status": "ok",
@@ -187,7 +199,7 @@ class VoiceGatewayApp:
                     "total_infer_s": round(getattr(self.asr, "total_infer_s", 0.0), 3),
                 },
                 "voiceprint_enabled": self.voiceprint.enabled,
-                "devices": [s.status_dict() for s in self.registry.all()],
+                "devices": devices,
             }
         )
 
@@ -198,13 +210,17 @@ class VoiceGatewayApp:
         if token:
             auth = request.headers.get("Authorization", "")
             expected = f"Bearer {token}"
-            if not hmac.compare_digest(auth, expected):
+            if not hmac.compare_digest(auth.encode(), expected.encode()):
                 return web.json_response({"error": "unauthorized"}, status=401)
         try:
             body = await request.json()
         except Exception:
             return web.json_response({"error": "invalid json"}, status=400)
-        text = str(body.get("text") or "").strip()
+        if not isinstance(body, dict) or any(
+            not isinstance(body.get(field, ""), str) for field in ("device_id", "room", "text")
+        ):
+            raise web.HTTPBadRequest()
+        text = body.get("text", "").strip()
         if not text:
             return web.json_response({"error": "text is required"}, status=400)
         device_id = body.get("device_id")

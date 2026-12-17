@@ -244,7 +244,7 @@ class NativeXiaomiTTS:
         sentences = [part.strip() for part in self._SENTENCE_END.split(text)]
         sentences = [part for part in sentences if part]
         if len(sentences) <= 1:
-            print(f"⚠️ 原生小爱 TTS 拒绝朗读，已跳过: {text[:40]}")
+            print("⚠️ 原生小爱 TTS 拒绝朗读，已跳过")
             return
         print(
             f"⚠️ 原生小爱 TTS 拒绝朗读整段，改为逐句合成: "
@@ -254,7 +254,7 @@ class NativeXiaomiTTS:
             audio_path = await self._generate_audio(sentence, token)
             if self._is_refusal(sentence, audio_path):
                 await self._delete_audio_file(audio_path)
-                print(f"⚠️ 原生小爱 TTS 拒绝朗读，已跳过: {sentence[:40]}")
+                print("⚠️ 原生小爱 TTS 拒绝朗读，已跳过")
                 continue
             await self._audio_queue.put((audio_path, sentence))
 

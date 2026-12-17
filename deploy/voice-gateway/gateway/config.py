@@ -7,6 +7,7 @@ so no secrets or device mappings need to be duplicated during migration.
 from __future__ import annotations
 
 import logging
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,23 @@ BUILTIN_TTS_DEFAULTS: dict[str, dict[str, Any]] = {
         "audio_format": "pcm",
     },
 }
+
+
+def device_tokens() -> dict[str, str] | None:
+    raw = os.getenv("XIAOQI_DEVICE_TOKENS", "")
+    if not raw and not os.getenv("XIAOQI_POLICY"):
+        return None  # Existing deployments on a trusted network.
+    try:
+        devices = json.loads(raw)
+        if (not isinstance(devices, dict) or not devices
+                or not all(device.strip() and isinstance(secret, str) and secret.strip()
+                           for device, secret in devices.items())
+                or len(set(devices.values())) != len(devices)):
+            raise ValueError
+        return devices
+    except ValueError:
+        log.error("Missing or invalid XIAOQI_DEVICE_TOKENS, rejecting voice connections")
+        return {}
 
 
 def _norm(value: Any) -> str:
@@ -93,6 +111,7 @@ class GatewayConfig:
             "GATEWAY_SEND_INTERVAL_MS",
             int(self.raw.get("tts_audio_send_delay") or 60),
         )
+        self.device_tokens = device_tokens()
         self.announce_token = os.getenv("GATEWAY_ANNOUNCE_TOKEN", "").strip()
         self.health_log_path = Path(
             os.getenv("GATEWAY_HEALTH_LOG", str(self.base_dir / "data" / "audio-health.jsonl"))

@@ -231,6 +231,26 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(hello["session_id"])
         return ws, hello["session_id"]
 
+    async def test_device_id_alone_does_not_authorize_restricted_ws(self):
+        for settings in (
+            {"XIAOQI_POLICY":"missing.json"},
+            {"XIAOQI_DEVICE_TOKENS":"broken"},
+            {"XIAOQI_DEVICE_TOKENS":'{"hall":"test","desk":"another"}'},
+            {"XIAOQI_DEVICE_TOKENS":'{"hall":"test","desk":"test"}'},
+        ):
+            with patch.dict("os.environ",settings):
+                self.app.config = GatewayConfig({},base_dir=Path(self._tmp.name))
+                async with websockets.connect(self.url,additional_headers={
+                    "Device-Id":"desk","Authorization":"Bearer test"
+                }) as ws:
+                    await asyncio.wait_for(ws.wait_closed(),1)
+                    self.assertEqual(ws.close_code,1008)
+                self.assertFalse(self.app.registry.all())
+        with patch.dict("os.environ",{"XIAOQI_POLICY":"missing.json","XIAOQI_DEVICE_TOKENS":'{"desk":"test"}'}):
+            self.app.config = GatewayConfig({},base_dir=Path(self._tmp.name))
+            ws, _ = await self._connect("desk")
+            await ws.close()
+
     async def test_native_xiaomi_text_only_and_ping_and_health(self):
         ws, sid = await self._connect("aa:bb:cc:dd:ee:01")
         try:
@@ -616,6 +636,51 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await app.runtime.dispatch(Turn("room", "开始学习"))).active)
         finally:
             await app.close()
+
+    async def test_disable_stops_synthesis_and_clears_profile(self):
+        from gateway.runtime import Manifest, Reply
+        from unittest.mock import AsyncMock
+        app = AsyncMock()
+        app.handle.return_value = Reply("answer", active=True, card="question")
+        self.app.runtime.register(Manifest("game", ("开始游戏",)), lambda: app)
+        device = "02:76:74:00:00:01"
+        ws, _ = await self._connect(device, {"interaction":1, "card":True})
+        started = asyncio.Event()
+
+        async def slow(*args):
+            started.set()
+            await asyncio.Event().wait()
+            yield b"late"
+
+        async with ws:
+            (session,) = self.app.registry.find(device_id=device)
+            with patch.object(session._tts, "stream_pcm", slow):
+                await ws.send(json.dumps({"type":"listen","state":"detect","text":"开始游戏"}))
+                await asyncio.wait_for(started.wait(),1)
+                await asyncio.wait_for(self.app.runtime.disable("game"),1)
+                frames = []
+                while True:
+                    packet = json.loads(await asyncio.wait_for(ws.recv(),1))
+                    frames.append(packet)
+                    if packet.get("type")=="card" and not packet["text"]:
+                        break
+                self.assertTrue(any(f.get("state")=="stop" for f in frames))
+                self.assertTrue(any(f.get("mode")=="normal" for f in frames))
+                self.assertFalse(session.status_dict()["busy"])
+
+    async def test_unlisted_voiceprint_device_never_uploads(self):
+        from gateway.runtime.identity import Household
+        from unittest.mock import AsyncMock
+        self.app.runtime.household = Household({"person":{"devices":["other"],"voiceprints":["demo"]}})
+        self.app.voiceprint.enabled = True
+        self.app.voiceprint.identify = AsyncMock()
+        ws, _ = await self._connect("desk")
+        async with ws:
+            (session,) = self.app.registry.find(device_id="desk")
+            with patch.object(session._decoder,"decode_frames",return_value=bytes(4096)):
+                await session._run_audio_turn([b"synthetic"])
+            self.app.voiceprint.identify.assert_not_called()
+            self.assertEqual(len(self.llm_provider.calls),1)
 
     async def test_activity_expires_while_listening(self):
         from gateway.runtime import Manifest, Reply

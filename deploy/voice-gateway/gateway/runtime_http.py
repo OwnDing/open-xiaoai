@@ -19,7 +19,9 @@ def routes(app, runtime, token, chats, *, operators=(), study_token="", study_ch
             return secret and hmac.compare_digest(auth, ("Bearer " + secret).encode())
 
         # During migration the legacy token is scoped to its original application.
-        modern = request.path == "/runtime/qq" and accepts(token)
+        modern = (
+            request.path == "/runtime/qq" and token != study_token and accepts(token)
+        )
         legacy = accepts(study_token)
         if not modern and not legacy:
             raise web.HTTPUnauthorized()
@@ -35,7 +37,7 @@ def routes(app, runtime, token, chats, *, operators=(), study_token="", study_ch
             raise web.HTTPForbidden()
         mid = data.get("id")
         if text.startswith(("申请操作 ", "确认操作 ")) and (
-            not modern or chat not in operators or not mid or token == study_token
+            not modern or chat not in operators or not mid
         ):
             raise web.HTTPForbidden()
         turn = Turn(

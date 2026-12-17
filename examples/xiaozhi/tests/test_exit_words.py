@@ -209,6 +209,18 @@ class ExitWordsSttTests(unittest.IsolatedAsyncioTestCase):
             await xiaozhi._handle_tts_message({"state": "start", "session_id": "s"})
         xiaozhi.native_tts.start.assert_awaited_once()
 
+    async def test_private_turn_does_not_log_answer_or_report(self):
+        from xiaozhi.xiaozhi import XiaoZhi
+        x = XiaoZhi.__new__(XiaoZhi)
+        x.tts_output_mode = "server_audio"
+        x.schedule = Mock()
+        with patch("xiaozhi.xiaozhi.EventManager"), patch("builtins.print") as output:
+            x._session_mode({"exclusive":True, "idle_timeout_s":None, "silence_ms":"invalid"})
+            x._handle_stt_message({"text":"private answer","exclusive":True})
+            x._session_mode({})
+            await x._handle_tts_message({"state":"sentence_start","text":"private report"})
+            self.assertNotIn("private",str(output.call_args_list))
+
     async def test_study_exit_and_output_are_per_turn(self):
         from xiaozhi.xiaozhi import XiaoZhi
 

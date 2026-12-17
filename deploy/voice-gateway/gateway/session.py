@@ -80,6 +80,7 @@ class DeviceSession:
         self._generic_protocol = False
         self._cards = False
         self._card_visible = False
+        self._activity_output = None
         self._capture_owner = None
         self.ws = ws
         self.config = config
@@ -211,7 +212,7 @@ class DeviceSession:
         try:
             data = json.loads(raw)
         except ValueError:
-            log.warning("ignoring non-JSON message from %s: %.80s", self.device_id, raw)
+            log.warning("ignoring non-JSON message from %s", self.device_id)
             return
         if not isinstance(data, dict):
             return
@@ -385,7 +386,11 @@ class DeviceSession:
         if result is not None:
             if not marked:
                 await claim()
-            await self._activity_reply(result, abort)
+            self._activity_output = asyncio.current_task()
+            try:
+                await self._activity_reply(result, abort)
+            finally:
+                self._activity_output = None
             return
         self.last_stt = text
         self.last_reply = ""
@@ -442,6 +447,8 @@ class DeviceSession:
             await self.send_json({"type": "card", "text": text, "ttl_s": 120 if text else 0})
 
     async def _reset_profile(self):
+        if self._activity_output is not None and self._activity_output is self._turn_task:
+            await self._cancel_turn()
         await self.send_json(interaction.mode())
         await self._card()
 
@@ -450,6 +457,10 @@ class DeviceSession:
         try:
             await self.send_json(interaction.mode(result.active, result.profile, self._generic_protocol))
             await self._card(result.card if result.active else "")
+            if not result.text:
+                await self.send_json({"type": "tts", "state": "start"})
+                state["tts_started"] = True
+                return
             if not self.profile.server_audio and (
                 result.profile.audio_mode != "server_audio" or not result.profile.voices
             ):

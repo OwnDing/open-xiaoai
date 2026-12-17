@@ -181,3 +181,24 @@ class Routing(unittest.IsolatedAsyncioTestCase):
                     "/study/" + path, headers={"Authorization": "Bearer demo"}
                 )
                 self.assertEqual(resp.status, 404)
+
+    async def test_stop_output_does_not_submit_answer(self):
+        app = AsyncMock()
+        app.handle.return_value = Reply("答题", True, card="question")
+        self.runtime.register(Manifest("quiz", ("问答",)), lambda: app)
+        await self.ask("问答")
+        stopped = await self.ask("停止播放")
+        self.assertTrue(stopped.active)
+        self.assertEqual(stopped.text, "")
+        self.assertEqual(stopped.card, "question")
+        app.handle.assert_awaited_once()
+        await self.ask("取消")
+        self.assertIsNone(await self.ask("停止播放"))
+
+    async def test_malformed_completion_keeps_claim(self):
+        app = AsyncMock()
+        app.handle.return_value = Reply("exit", events=(("bad",),))
+        self.runtime.register(Manifest("quiz", ("问答",)), lambda: app)
+        self.assertTrue((await self.ask("问答")).active)
+        self.assertIn("mic", self.runtime.sessions)
+        self.assertIsNotNone(await self.ask("打开灯"))

@@ -290,8 +290,10 @@ class XiaoZhi:
         if not hasattr(self, "_normal_silence"):
             self._normal_silence = VAD.min_silence_duration
         self.exclusive = data.get("exclusive", data.get("mode") == "study") is True
-        self.activity_idle = max(5, min(120, int(data.get("idle_timeout_s", 55))))
-        VAD.min_silence_duration = max(300, min(3000, int(data.get("silence_ms", 1700)))) if self.exclusive else self._normal_silence
+        silence, idle = data.get("silence_ms", 1700), data.get("idle_timeout_s", 55)
+        valid = self.exclusive and type(silence) is int and type(idle) is int
+        self.activity_idle = max(5, min(120, idle)) if valid else 55
+        VAD.min_silence_duration = max(300, min(3000, silence)) if valid else self._normal_silence
 
     @property
     def output_mode(self):
@@ -306,7 +308,7 @@ class XiaoZhi:
         state = data.get("state", "")
         if self._tts_gate:
             if state in ("start", "sentence_start", "stop"):
-                print(f"🔇 丢弃被打断回答的播报: {state} {data.get('text', '')}")
+                print(f"🔇 丢弃被打断回答的播报: {state}")
             return
         if state == "start":
             self._turn_output = "server_audio" if data.get("output") == "server_audio" else None
@@ -327,7 +329,8 @@ class XiaoZhi:
         elif state == "sentence_start":
             text = data.get("text", "")
             if text:
-                print(f"🤖 小智：{text}")
+                if not getattr(self, "_exclusive_turn", False):
+                    print(f"🤖 小智：{text}")
 
                 if self.output_mode == "native_xiaomi":
                     await self.native_tts.add_text(text)
@@ -388,8 +391,9 @@ class XiaoZhi:
         """处理STT消息"""
         text = data.get("text", "")
         if text:
-            print(f"💬 我说：{text}")
             self._exclusive_turn = bool(data.get("exclusive", data.get("study")))
+            if not self._exclusive_turn:
+                print(f"💬 我说：{text}")
             intent, _ = (None, None) if self._exclusive_turn else exit_intent(text)
             if intent == "now":
                 # The server answers "拜拜" too; that answer is not played.

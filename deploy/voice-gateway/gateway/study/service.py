@@ -160,11 +160,13 @@ class Service:
                 await runtime.close()
 
             app.on_cleanup.append(cleanup)
+
         def enabled(handler):
             async def checked(request):
                 if not runtime.entries["english"].enabled:
                     raise web.HTTPNotFound()
                 return await handler(request)
+
             return checked
 
         if self.report_token:

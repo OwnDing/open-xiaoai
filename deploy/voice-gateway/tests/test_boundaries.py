@@ -45,6 +45,11 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         )
         self.runtime.query.assert_not_awaited()
 
+    async def test_reusing_study_secret_never_promotes_it(self):
+        await self.start("study")
+        self.assertEqual((await self.post("study", "new")).status, 403)
+        self.runtime.query.assert_not_awaited()
+
     async def test_two_independent_tokens(self):
         await self.start("modern")
         self.assertIn(

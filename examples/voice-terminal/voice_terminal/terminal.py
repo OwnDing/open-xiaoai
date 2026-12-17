@@ -169,6 +169,7 @@ class Terminal:
                  connection_factory=XiaozhiConnection):
         """make_mic(on_frame) builds the (real or file) microphone."""
         self.config = config
+        self._exclusive_turn = False
         self._normal_silence = config.vad.min_silence_ms
         self._normal_idle = config.session.idle_timeout_s
         self._make_mic = make_mic
@@ -427,8 +428,10 @@ class Terminal:
 
     def _session_mode(self, data):
         exclusive = data.get("exclusive", data.get("mode") == "study") is True
-        self.config.vad.min_silence_ms = max(300, min(3000, int(data.get("silence_ms", 1700)))) if exclusive else self._normal_silence
-        self.config.session.idle_timeout_s = max(5, min(120, int(data.get("idle_timeout_s", 55)))) if exclusive else self._normal_idle
+        silence, idle = data.get("silence_ms", 1700), data.get("idle_timeout_s", 55)
+        valid = exclusive and type(silence) is int and type(idle) is int
+        self.config.vad.min_silence_ms = max(300, min(3000, silence)) if valid else self._normal_silence
+        self.config.session.idle_timeout_s = max(5, min(120, idle)) if valid else self._normal_idle
 
     def _on_json(self, data: dict):
         kind = data.get("type")
@@ -436,10 +439,12 @@ class Terminal:
             self._session_mode(data)
         elif kind == "stt":
             text = data.get("text", "")
-            log.info("user: %s", text)
-            self.stats["last_stt"] = text
+            self._exclusive_turn = bool(data.get("exclusive", data.get("study")))
+            self.stats["last_stt"] = "" if self._exclusive_turn else text
+            if self._exclusive_turn:
+                self.stats["last_reply"] = ""
             word = None
-            if self._dialog is not None and not data.get("exclusive", data.get("study")):
+            if self._dialog is not None and not self._exclusive_turn:
                 word = match_exit_words(text, self.config.session.exit_words, self.config.wake.keywords)
             if word:
                 # The server answers it anyway, right after this message: don't play that.
@@ -450,7 +455,7 @@ class Terminal:
             if time.monotonic() < self._drop_reply_until:
                 if state == "stop":
                     self._drop_reply_until = 0.0
-                log.debug("dropped tts %s after an exit word: %s", state, data.get("text", ""))
+                log.debug("dropped tts %s after an exit word", state)
                 return
             if state == "start":
                 self._decoder.reset()
@@ -461,13 +466,12 @@ class Terminal:
                 self._events.put_nowait(Event("tts_start"))
             elif state == "sentence_start":
                 text = data.get("text", "")
-                if text:
-                    log.info("reply: %s", text)
+                if text and not self._exclusive_turn:
                     self.stats["last_reply"] += text
             elif state == "stop":
                 self._events.put_nowait(Event("tts_stop"))
         elif kind not in ("llm", "pong"):
-            log.debug("server message: %s", data)
+            log.debug("server message type: %s", kind)
 
     def _on_audio(self, packet: bytes):
         if not self._accept_audio:
