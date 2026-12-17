@@ -384,6 +384,50 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
         finally:
             await ws.close()
 
+    async def test_household_side_effects(self):
+        from unittest.mock import Mock, AsyncMock
+        from gateway.study.service import Service
+        from gateway.llm import load_hermes_provider
+
+        root = ROOT.parent / "hermes"
+        provider = load_hermes_provider(root / "xiaozhi-provider", {"api_key": "test"},
+                                        (root / "profile/mcp/home_rules",))
+        ha = Mock(return_value=[("tool", "ha_call_service"), ("text", "开好了。")])
+        provider._events = ha
+        provider.scenes = Mock()
+        provider.scenes.match.side_effect = lambda text: (
+            ("我回来了", "script.home", "开灯") if text.startswith("我回来了") else None)
+        provider.scenes.run.return_value = ({}, "欢迎回来。")
+        provider.music = Mock()
+        provider.music.handle.side_effect = lambda text: "播放了。" if text == "播放音乐" else None
+        self.app.llm = LLMBridge(provider)
+        self.app.study = Service(":memory:", {"student": {"devices": ["mic"]}})
+        self.app.study.notify = AsyncMock()
+        ws, sid = await self._connect("mic")
+        session, = self.app.registry.all()
+        session._append_history = Mock(wraps=session._append_history)
+
+        async def ask(text):
+            await ws.send(json.dumps({"type": "listen", "state": "detect", "text": text}))
+            while json.loads(await asyncio.wait_for(ws.recv(), 3)).get("state") != "stop":
+                pass
+
+        async with ws:
+            for phrase in ("我回来了用英语怎么说", "开始英语学习", "我回来了，开灯", "播放音乐"):
+                await ask(phrase)
+            with patch.object(self.app.study.engine, "handle", side_effect=TimeoutError()):
+                await ask("开灯")
+            await ask("退出学习")
+            for mock in (provider.scenes.match, provider.music.handle, ha, session._append_history,
+                         self.app.study.notify):
+                mock.assert_not_called()
+            for phrase in ("打开客厅灯", "我回来了，开灯", "播放音乐"):
+                await ask(phrase)
+            provider.scenes.run.assert_called_once_with("我回来了", "script.home")
+            self.assertEqual(ha.call_count, 2)
+            self.assertEqual(provider.music.handle.call_count, 3)
+            self.assertEqual(session._append_history.call_count, 3)
+
     async def test_abort_cancels_slow_turn(self):
         import time as _time
 
