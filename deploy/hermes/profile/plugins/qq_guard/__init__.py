@@ -89,7 +89,7 @@ def load_provider_module(provider_path=HERE / "hermes.py", home_rules=HERMES_HOM
         "core.providers": types.ModuleType("core.providers"),
         "core.providers.llm": types.ModuleType("core.providers.llm"),
         "core.providers.llm.base": types.SimpleNamespace(LLMProviderBase=object),
-        "xq_actions": _load_module("xq_actions",home_rules / "xq_actions.py"),
+        "xq_actions": _load_module("xq_actions", home_rules / "xq_actions.py"),
         "scene_run": _load_module("qq_guard_scene_run", home_rules / "scene_run.py"),
     }
     saved = {name: sys.modules.get(name) for name in stubs}
@@ -109,14 +109,18 @@ def load_provider_module(provider_path=HERE / "hermes.py", home_rules=HERMES_HOM
 def context_message(now=None):
     """The real-time facts the speaker's xiaozhi sends, for a QQ chat."""
     now = now or datetime.now()
-    return {"role": "system", "content": (
-        "<context>\n"
-        f"- Current time: {now:%H:%M}\n"
-        f"- Today's date: {now:%Y-%m-%d} 星期{WEEKDAYS[now.weekday()]}\n"
-        "- Device room: 不在任何房间——这是主人在 QQ 私聊里发来的文字消息，人可能不在家；"
-        "没说房间的设备请求要先问是哪个房间\n"
-        "- Reply style: QQ 文字聊天，回答会显示成文字而不是念出来，简短清楚即可\n"
-        "</context>")}
+    return {
+        "role": "system",
+        "content": (
+            "<context>\n"
+            f"- Current time: {now:%H:%M}\n"
+            f"- Today's date: {now:%Y-%m-%d} 星期{WEEKDAYS[now.weekday()]}\n"
+            "- Device room: 不在任何房间——这是主人在 QQ 私聊里发来的文字消息，人可能不在家；"
+            "没说房间的设备请求要先问是哪个房间\n"
+            "- Reply style: QQ 文字聊天，回答会显示成文字而不是念出来，简短清楚即可\n"
+            "</context>"
+        ),
+    }
 
 
 class History:
@@ -179,8 +183,12 @@ class Guard:
         if self._provider is None and time.monotonic() - self._failed_at > 60:
             try:
                 module = load_provider_module()
-                config = dict(PROVIDER_CONFIG, api_key=os.environ.get("API_SERVER_KEY", ""),
-                              ha_url=os.environ.get("HASS_URL"), ha_token=os.environ.get("HASS_TOKEN"))
+                config = dict(
+                    PROVIDER_CONFIG,
+                    api_key=os.environ.get("API_SERVER_KEY", ""),
+                    ha_url=os.environ.get("HASS_URL"),
+                    ha_token=os.environ.get("HASS_TOKEN"),
+                )
                 self._provider = module.LLMProvider(config)
                 logger.info("[qq_guard] voice guard loaded for QQ chats")
             except Exception:
@@ -197,20 +205,24 @@ class Guard:
         token = os.getenv("XIAOQI_TOKEN") or os.getenv("STUDY_TOKEN")
         chats = os.getenv("XIAOQI_QQ_CHATS") or os.getenv("STUDY_QQ_CHATS", "")
         if not token or str(chat_id) not in chats.split(","):
+            if text.startswith(("申请操作 ", "确认操作 ")):
+                return "当前私聊未绑定操作权限。", False
             return ("应用已暂停，请重新发送。" if active else None), False
-        req = urllib.request.Request("http://voice-gateway:8003/runtime/qq",
-            data=json.dumps({"chat": str(chat_id), "text": text, "id":message_id, "active":active}).encode(),
-            headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+        req = urllib.request.Request(
+            "http://voice-gateway:8003/runtime/qq",
+            data=json.dumps({"chat": str(chat_id), "text": text, "id": message_id, "active": active}).encode(),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
+        )
         try:
             with urllib.request.urlopen(req, timeout=16) as response:
                 result = json.load(response)
-                if result.get("status") == "claimed" and isinstance(result.get("reply"),str):
+                if result.get("status") == "claimed" and isinstance(result.get("reply"), str):
                     return result["reply"], bool(result.get("active"))
                 if not active and result.get("status") == "unclaimed" and result.get("reply") is None:
-                    return None,False
+                    return None, False
         except Exception:
             pass
-        return "应用服务连接失败，为避免误操作，本次没有执行家庭指令。",True
+        return "应用服务连接失败，为避免误操作，本次没有执行家庭指令。", True
 
     def journal(self, chat, mid, *, finish=None):
         # Persist only ids and routing flags. Reserve BEFORE dispatch, never replay an unknown result.
@@ -218,13 +230,13 @@ class Guard:
             db.execute("CREATE TABLE IF NOT EXISTS seen(chat,mid,at,PRIMARY KEY(chat,mid))")
             db.execute("CREATE TABLE IF NOT EXISTS routing(chat PRIMARY KEY,active)")
             if finish is not None:
-                db.execute("INSERT OR REPLACE INTO routing VALUES (?,?)",(chat,finish))
+                db.execute("INSERT OR REPLACE INTO routing VALUES (?,?)", (chat, finish))
                 return
-            db.execute("DELETE FROM seen WHERE at < ?",(time.time()-86400,))
-            if not db.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)",(chat,mid,time.time())).rowcount:
+            db.execute("DELETE FROM seen WHERE at < ?", (time.time() - 86400,))
+            if not db.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (chat, mid, time.time())).rowcount:
                 return None
-            old = db.execute("SELECT active FROM routing WHERE chat=?",(chat,)).fetchone()
-            db.execute("INSERT OR REPLACE INTO routing VALUES (?,1)",(chat,))
+            old = db.execute("SELECT active FROM routing WHERE chat=?", (chat,)).fetchone()
+            db.execute("INSERT OR REPLACE INTO routing VALUES (?,1)", (chat,))
             return bool(old and old[0])
 
     async def on_dispatch(self, event=None, gateway=None, **_):
@@ -234,50 +246,51 @@ class Guard:
             source = event.source
             adapter = gateway._delivery_adapter_for(source)
             if adapter is None:
-                return {"action":"skip"}
+                return {"action": "skip"}
         except Exception:
             logger.exception("[qq_guard] check failed")
-            return {"action":"skip"}
+            return {"action": "skip"}
         chat_id, request = source.chat_id, event.text.strip()
         async with self.locks.setdefault(chat_id, asyncio.Lock()):
             try:
                 await adapter.send_typing(chat_id)
             except Exception:
                 pass
-            mid = str(getattr(event,"message_id","") or "")
-            skip = {"action":"skip","reason":"handled by qq_guard"}
+            mid = str(getattr(event, "message_id", "") or "")
+            skip = {"action": "skip", "reason": "handled by qq_guard"}
             if not mid:
                 return skip
-            key = (chat_id,mid)
+            key = (chat_id, mid)
             try:
-                active = await asyncio.to_thread(self.journal,chat_id,mid)
+                active = await asyncio.to_thread(self.journal, chat_id, mid)
                 if active is None:
                     if key not in self.pending:
                         return skip
                     reply = self.pending[key]
                 else:
-                    reply, active = await asyncio.to_thread(self.route,chat_id,request,mid,active)
+                    reply, active = await asyncio.to_thread(self.route, chat_id, request, mid, active)
                     if reply is None:
                         provider = self.provider()
                         if provider is None:
-                            await asyncio.to_thread(self.journal,chat_id,mid,finish=False)
+                            await asyncio.to_thread(self.journal, chat_id, mid, finish=False)
                             return None
                         reply = await asyncio.to_thread(self.answer, provider, chat_id, request) or EMPTY_REPLY
-                        self.history.add(chat_id,request,reply)
-                    await asyncio.to_thread(self.journal,chat_id,mid,finish=active)
+                        self.history.add(chat_id, request, reply)
+                    await asyncio.to_thread(self.journal, chat_id, mid, finish=active)
             except Exception:
                 logger.warning("[qq_guard] outcome unknown, suppressing replay")
                 reply = "本次处理结果未知，请先核实。"
-            if len(self.pending)>=128:
+            if len(self.pending) >= 128:
                 self.pending.pop(next(iter(self.pending)))
             self.pending[key] = reply
             try:
-                result = await adapter.send(chat_id,reply,reply_to=event.message_id)
-                if getattr(result,"success",True):
-                    self.pending.pop(key,None)
+                result = await adapter.send(chat_id, reply, reply_to=event.message_id)
+                if getattr(result, "success", True):
+                    self.pending.pop(key, None)
             except Exception:
                 logger.warning("[qq_guard] delivery failed")
             return skip
 
+
 def register(ctx):
-    ctx.register_hook("pre_gateway_dispatch", _guard.on_dispatch)
+    ctx.register_hook("pre_gateway_dispatch", Guard().on_dispatch)

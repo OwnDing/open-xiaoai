@@ -18,10 +18,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from gateway.config import GatewayConfig
-from gateway.health import AudioHealthSink, sanitize
+from gateway.health import sanitize
 from gateway.llm import LLMBridge
 from gateway.main import VoiceGatewayApp
-from gateway.opus import ContinuousOpusEncoder24k, OpusDecoder16k, pcm16_to_wav
 from gateway.text import SentenceSplitter, clean_markdown
 from gateway.tts import DeviceTTSPipeline, SilenceTrimmer
 
@@ -129,7 +128,9 @@ class TestTextAndConfig(unittest.TestCase):
         self.assertEqual(len(out), (720 + 2400 + 6000) * 2)
 
     def test_health_sanitize_allowlist(self):
-        clean = sanitize({"schema": 1, "rms": 120.5, "secret_token": "drop-me", "window": {"wake_hits": 2, "bad": 9}})
+        clean = sanitize(
+            {"schema": 1, "rms": 120.5, "secret_token": "drop-me", "window": {"wake_hits": 2, "bad": 9}}
+        )
         self.assertEqual(clean, {"schema": 1, "rms": 120.5, "window": {"wake_hits": 2}})
 
 
@@ -201,7 +202,7 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
         self._tts_patch.stop()
         self._tmp.cleanup()
 
-    async def _connect(self, device_id: str):
+    async def _connect(self, device_id: str, features=None):
         headers = {
             "Authorization": "Bearer test",
             "Protocol-Version": "1",
@@ -209,12 +210,22 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
             "Client-Id": f"client-{device_id}",
         }
         ws = await websockets.connect(self.url, additional_headers=headers, max_size=None)
-        await ws.send(json.dumps({
-            "type": "hello",
-            "version": 1,
-            "transport": "websocket",
-            "audio_params": {"format": "opus", "sample_rate": 16000, "channels": 1, "frame_duration": 60},
-        }))
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "hello",
+                    "features": features or {},
+                    "version": 1,
+                    "transport": "websocket",
+                    "audio_params": {
+                        "format": "opus",
+                        "sample_rate": 16000,
+                        "channels": 1,
+                        "frame_duration": 60,
+                    },
+                }
+            )
+        )
         hello = json.loads(await asyncio.wait_for(ws.recv(), 5))
         self.assertEqual(hello["type"], "hello")
         self.assertTrue(hello["session_id"])
@@ -258,7 +269,9 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
     async def test_server_audio_device_room_context_and_opus_frames(self):
         ws, sid = await self._connect("02:76:74:00:00:01")
         try:
-            await ws.send(json.dumps({"session_id": sid, "type": "listen", "state": "detect", "text": "灯开着吗"}))
+            await ws.send(
+                json.dumps({"session_id": sid, "type": "listen", "state": "detect", "text": "灯开着吗"})
+            )
             sentences, audio_packets = [], 0
             while True:
                 msg = await asyncio.wait_for(ws.recv(), 5)
@@ -349,6 +362,7 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
     async def test_study_never_reaches_home_and_restores_native(self):
         from gateway.study.service import Service
         from gateway.apps.catalog import build
+
         device = "aa:bb:cc:dd:ee:01"
         self.app.study = Service(":memory:", {"student": {"devices": [device], "child": True}})
         self.app.runtime = build(self.app.study)
@@ -372,7 +386,7 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(packets)
                 self.assertTrue(events[0]["study"])
                 self.assertEqual(events[1]["mode"], "study")
-                self.assertEqual(next(e for e in events if e.get("state")=="start")["output"], "server_audio")
+                self.assertEqual(next(e for e in events if e.get("state") == "start")["output"], "server_audio")
                 for phrase in ("Goodbye", "把客厅灯关了", "播放音乐", "打开电视", "再说一遍"):
                     await ask(phrase)
                 _, events = await ask("退出学习")
@@ -393,13 +407,15 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
         from gateway.llm import load_hermes_provider
 
         root = ROOT.parent / "hermes"
-        provider = load_hermes_provider(root / "xiaozhi-provider", {"api_key": "test"},
-                                        (root / "profile/mcp/home_rules",))
+        provider = load_hermes_provider(
+            root / "xiaozhi-provider", {"api_key": "test"}, (root / "profile/mcp/home_rules",)
+        )
         ha = Mock(return_value=[("tool", "ha_call_service"), ("text", "开好了。")])
         provider._events = ha
         provider.scenes = Mock()
         provider.scenes.match.side_effect = lambda text: (
-            ("我回来了", "script.home", "开灯") if text.startswith("我回来了") else None)
+            ("我回来了", "script.home", "开灯") if text.startswith("我回来了") else None
+        )
         provider.scenes.run.return_value = ({}, "欢迎回来。")
         provider.music = Mock()
         provider.music.handle.side_effect = lambda text: "播放了。" if text == "播放音乐" else None
@@ -408,7 +424,7 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
         self.app.runtime = build(self.app.study)
         self.app.study.notify = AsyncMock()
         ws, sid = await self._connect("mic")
-        session, = self.app.registry.all()
+        (session,) = self.app.registry.all()
         session._append_history = Mock(wraps=session._append_history)
 
         async def ask(text):
@@ -422,8 +438,13 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
             with patch.object(self.app.study.engine, "handle", side_effect=TimeoutError()):
                 await ask("开灯")
             await ask("退出学习")
-            for mock in (provider.scenes.match, provider.music.handle, ha, session._append_history,
-                         self.app.study.notify):
+            for mock in (
+                provider.scenes.match,
+                provider.music.handle,
+                ha,
+                session._append_history,
+                self.app.study.notify,
+            ):
                 mock.assert_not_called()
             for phrase in ("打开客厅灯", "我回来了，开灯", "播放音乐"):
                 await ask(phrase)
@@ -431,6 +452,170 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ha.call_count, 2)
             self.assertEqual(provider.music.handle.call_count, 3)
             self.assertEqual(session._append_history.call_count, 3)
+
+    async def test_two_rooms_paired_parent_and_disconnect(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from gateway.apps.catalog import build
+        from gateway.runtime.identity import Household
+        from gateway.study.service import Service
+
+        self.app.study = Service(
+            ":memory:", {"学生": {"child": True, "devices": ["desk"], "qq": ["parent"]}}, "demo"
+        )
+        self.app.runtime = build(self.app.study)
+        family = Household({"adult": {"qq": ["parent"]}, "child": {"study": "学生", "guardians": ["adult"]}})
+        self.app.runtime.household = self.app.study.household = family
+        desk, key = await self._connect("desk", {"interaction": 1, "card": True})
+        hall, _ = await self._connect("hall")
+
+        async def ask(ws, text):
+            await ws.send(json.dumps({"type": "listen", "state": "detect", "text": text}))
+            events = []
+            while True:
+                packet = json.loads(await asyncio.wait_for(ws.recv(), 2))
+                events.append(packet)
+                if packet.get("state") == "stop":
+                    return events
+
+        async with desk, hall, TestClient(TestServer(self.app.build_http_app())) as client:
+            entry = await ask(desk, "开始英语学习")
+            self.assertNotIn("study", entry[0])
+            self.assertEqual(entry[1]["mode"], "activity")
+            self.assertTrue(any(p["type"] == "card" for p in entry))
+            (desk_session,) = self.app.registry.find(device_id="desk")
+            self.assertFalse(await desk_session.announce("打扰"))
+            lesson, home, dm = await asyncio.gather(
+                ask(desk, "我回来了，开灯"),
+                ask(hall, "打开客厅灯"),
+                client.post(
+                    "/runtime/qq",
+                    json={"chat": "parent", "text": "查看学习报告 学生", "id": "r1"},
+                    headers={"Authorization": "Bearer demo"},
+                ),
+            )
+            self.assertTrue(lesson[0]["exclusive"])
+            self.assertNotIn("exclusive", home[0])
+            self.assertEqual(dm.status, 200)
+            self.assertIn("近七天", (await dm.json())["reply"])
+            self.assertEqual(len(self.llm_provider.calls), 1)
+            self.assertNotIn("我回来了", str(self.llm_provider.calls))
+            self.assertIn(key, self.app.runtime.sessions)
+            self.assertFalse(desk_session._history)
+        await asyncio.sleep(0.02)
+        self.assertFalse(self.app.runtime.sessions)
+        self.assertFalse(self.app.study.cards)
+
+    async def test_voiceprint_budget_and_text_turn_has_no_inherited_identity(self):
+        import opuslib_next
+        from gateway.apps.catalog import build
+        from gateway.runtime.identity import Household, Evidence
+        from gateway.study.service import Service
+        import time
+
+        self.app.study = Service(":memory:", {"A": {"devices": ["desk"]}, "B": {"devices": ["desk"]}})
+        self.app.runtime = build(self.app.study)
+        self.app.runtime.household = Household(
+            {"child": {"voiceprints": ["1"], "devices": ["desk"], "study": "B"}}
+        )
+        slow = asyncio.Event()
+
+        async def identify(wav, key, device, turn):
+            if slow.is_set():
+                await asyncio.sleep(2)
+            return Evidence(turn, "1", time.time(), time.time() + 2)
+
+        self.app.voiceprint.enabled = True
+        self.app.voiceprint.identify = identify
+        self.asr.transcript = "开始英语学习"
+        enc = opuslib_next.Encoder(16000, 1, opuslib_next.APPLICATION_VOIP)
+        ws, key = await self._connect("desk")
+
+        async def turn(text=None):
+            if text:
+                await ws.send(json.dumps({"type": "listen", "state": "detect", "text": text}))
+            else:
+                await ws.send('{"type":"listen","state":"start"}')
+                await ws.send(enc.encode(bytes(1920), 960))
+                await ws.send('{"type":"listen","state":"stop"}')
+            while json.loads(await asyncio.wait_for(ws.recv(), 0.7)).get("state") != "stop":
+                pass
+
+        async with ws:
+            await turn()
+            self.assertEqual(self.app.study.bindings[key], "B")
+            await turn("退出学习")
+            await turn("开始学习")
+            self.assertEqual(self.app.study.bindings[key], "")
+            await turn("取消")
+            slow.set()
+            await turn()
+            self.assertEqual(self.app.study.bindings[key], "")
+            await turn("取消")
+            self.asr.transcript = "开灯"
+            await turn()
+            self.assertEqual(len(self.llm_provider.calls), 1)
+
+    async def test_private_action_http_binding_proof_and_duplicate(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from gateway.actions import Broker, actions
+        from gateway.runtime.identity import Household
+
+        self.app.runtime.household = Household({"adult": {"qq": ["one"]}, "child": {"qq": ["two"]}})
+        rules = {
+            "private": {
+                "adult": [
+                    {
+                        "name": "调温",
+                        "kind": "ha.climate.set_temperature",
+                        "target": "climate.demo",
+                        "params": {"temperature": 25},
+                    }
+                ]
+            }
+        }
+        sent = []
+        self.app.broker = Broker(actions.Gate(lambda: rules), sent.append)
+        with patch.dict("os.environ", {"XIAOQI_TOKEN": "demo", "XIAOQI_QQ_CHATS": "one,two"}):
+            async with TestClient(TestServer(self.app.build_http_app())) as client:
+
+                async def ask(chat, text, mid):
+                    resp = await client.post(
+                        "/runtime/qq",
+                        headers={"Authorization": "Bearer demo"},
+                        json={"chat": chat, "member": "adult", "text": text, "id": mid},
+                    )
+                    return (await resp.json())["reply"]
+
+                self.assertNotIn("确认操作", await ask("two", "申请操作 调温", "a"))
+                challenge = await ask("one", "申请操作 调温", "a")
+                proof = challenge.split()[-1]
+                await ask("two", "确认操作 " + proof, "b")
+                self.assertFalse(sent)
+                for _ in range(2):
+                    self.assertIn("已受理", await ask("one", "确认操作 " + proof, "b"))
+                self.assertEqual(sent, [actions.parse(rules["private"]["adult"][0])])
+
+    async def test_bad_optional_settings_keep_home_available(self):
+        raw = {
+            "voiceprint": {"url": "http://invalid", "timeout_s": "broken"},
+            "xiaoqi": {
+                "members": {"bad": {"qq": "bad"}},
+                "sources": [None, {"enabled": True}],
+                "subscriptions": None,
+            },
+        }
+        with patch.dict("os.environ", {"STUDY_DB": ":memory:", "STUDY_PROFILES": "[]", "XIAOQI_APPS": "{"}):
+            app = VoiceGatewayApp(
+                GatewayConfig(raw, base_dir=Path(self._tmp.name)), asr=self.asr, llm=self.app.llm
+            )
+        try:
+            from gateway.runtime import Turn
+
+            self.assertFalse(app.voiceprint.enabled)
+            self.assertIsNone(await app.runtime.dispatch(Turn("room", "开灯")))
+            self.assertFalse((await app.runtime.dispatch(Turn("room", "开始学习"))).active)
+        finally:
+            await app.close()
 
     async def test_abort_cancels_slow_turn(self):
         import time as _time
@@ -444,7 +629,9 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
         self.llm_provider.chunks_fn = slow_gen
         ws, sid = await self._connect("aa:bb:cc:dd:ee:04")
         try:
-            await ws.send(json.dumps({"session_id": sid, "type": "listen", "state": "detect", "text": "讲故事"}))
+            await ws.send(
+                json.dumps({"session_id": sid, "type": "listen", "state": "detect", "text": "讲故事"})
+            )
             got_first = False
             while not got_first:
                 data = json.loads(await asyncio.wait_for(ws.recv(), 5))

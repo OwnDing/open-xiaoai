@@ -77,7 +77,7 @@ def read_audio(path) -> tuple[np.ndarray, int]:
 
     with av.open(str(path)) as container:
         stream = container.streams.audio[0]
-        rate = stream.rate
+        rate = stream.codec_context.sample_rate
         resampler = av.AudioResampler(format="flt", layout="mono", rate=rate)
         chunks = []
         for frame in container.decode(stream):

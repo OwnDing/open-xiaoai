@@ -1,5 +1,7 @@
 # 小七英语陪练
 
+v2 已通过独占 Activity 接入。见[插件与终端协议](../../docs/v2-plugins.md)。设置 xiaoqi.members 后，声纹选档要求本轮新证据且映射到允许设备。私人报告仅供档案授权且有本人或监护关系的私聊，公开语音报告须明确设置 share_home。已配置 XIAOQI_TOKEN 时需同步更新 QQ 端。
+
 语音入口默认关闭。基础课程可以独立运行，家里原来的 Hermes 配置和音箱不用改。参见[设计与验收计划](../../docs/study-companion-plan.md)。
 
 ## 先在电脑练一课

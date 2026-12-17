@@ -1,3 +1,5 @@
+> **v2 开发分支** · [离线体验与插件教程](docs/v2-plugins.md) · [授权边界](docs/v2-actions.md) · [验证和接续开发](docs/v2-development.md)。以下家庭运行经验来自稳定版，v2 尚未部署。
+
 > [!NOTE]
 > **维护状态：活跃更新中。** 本项目最初 Fork 自 [idootop/open-xiaoai](https://github.com/idootop/open-xiaoai)（原项目已归档），现已从小爱音箱改造项目演进为一套**开源、本地优先的家庭 AI 智能管家系统**。每天在真实家庭中运行：客厅的小爱音箱、书房的蓝牙音箱、两路海康摄像头、客厅 TCL 电视、16 台跨品牌家电与手机 QQ 均接入同一套家庭大脑（内置轻量语音网关 + Hermes Agent + Home Assistant）。
 

@@ -88,3 +88,23 @@ class Routing(unittest.IsolatedAsyncioTestCase):
         result = await self.runtime.dispatch(Turn("mic", "其他", deadline=0))
         self.assertIn("重试", result.text)
         self.assertTrue((await self.ask("开灯")).active)
+
+    async def test_failing_shutdown_does_not_block_other_plugins(self):
+        app = AsyncMock()
+        app.handle.return_value = Reply("ok", True)
+        app.shutdown.side_effect = RuntimeError()
+        self.runtime.register(Manifest("example", ("测试应用",)), lambda: app)
+        await self.ask("测试应用")
+        await self.runtime.disable("example")
+        app.shutdown.assert_awaited_once()
+        app.close.assert_awaited_once_with("mic", "disabled")
+        self.assertFalse((await self.ask("测试应用")).active)
+        self.assertTrue((await self.ask("开始英语学习")).active)
+
+    async def test_event_listener_failure_keeps_reply(self):
+        app = AsyncMock()
+        app.handle.return_value = Reply("done", events=(("done", {}),))
+        self.runtime.register(Manifest("a", ("小测试",), emits=("done",)), lambda: app)
+        self.runtime.emit = lambda *_: 1 / 0
+        self.assertEqual((await self.ask("小测试")).text, "done")
+        self.assertIsNone(await self.ask("开灯"))

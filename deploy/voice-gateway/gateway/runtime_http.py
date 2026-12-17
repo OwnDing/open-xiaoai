@@ -8,7 +8,7 @@ from aiohttp import web
 from .runtime import Turn
 
 
-def routes(app, runtime, token, chats):
+def routes(app, runtime, token, chats, *, operators=()):
     if not token:
         return
 
@@ -22,6 +22,8 @@ def routes(app, runtime, token, chats):
         chat = str(data.get("chat", ""))
         text = str(data.get("text", "")).strip()
         if not chat or chat not in chats or not text or len(text) > 4096:
+            raise web.HTTPForbidden()
+        if text.startswith(("申请操作 ", "确认操作 ")) and chat not in operators:
             raise web.HTTPForbidden()
         turn = Turn(
             "qq:" + chat,
@@ -48,6 +50,7 @@ def routes(app, runtime, token, chats):
 
 def configure(app, runtime, service):
     chats = set(os.getenv("XIAOQI_QQ_CHATS", "").split(","))
+    operators = chats.copy() if os.getenv("XIAOQI_TOKEN") else set()
     if service:
         chats.update(
             chat
@@ -59,4 +62,5 @@ def configure(app, runtime, service):
         runtime,
         os.getenv("XIAOQI_TOKEN") or (service.token if service else ""),
         chats,
+        operators=operators,
     )

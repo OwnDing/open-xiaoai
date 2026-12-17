@@ -6,7 +6,7 @@ from ..runtime import Manifest, Runtime
 from .english import SPEC, English, matches
 
 
-def build(service):
+def build(service, settings=None):
     runtime = Runtime()
     runtime.register(
         SPEC,
@@ -15,10 +15,11 @@ def build(service):
         enabled=service is not None,
         grants=("storage.private",),
     )
-    try:
-        settings = json.loads(os.getenv("XIAOQI_APPS") or "{}")
-    except ValueError:
-        settings = {}
+    if settings is None:
+        try:
+            settings = json.loads(os.getenv("XIAOQI_APPS") or "{}")
+        except ValueError:
+            settings = {}
     install(runtime, settings if isinstance(settings, dict) else {})
     return runtime
 
@@ -31,12 +32,23 @@ def install(runtime, settings):
     import json
     import logging
 
-    for manifest in json.loads(Path(__file__).with_name("installed.json").read_text()):
+    try:
+        manifests = json.loads(Path(__file__).with_name("installed.json").read_text())
+        if not isinstance(manifests, list):
+            raise ValueError("expected array")
+    except (OSError, ValueError):
+        logging.getLogger(__name__).error("Cannot load optional application catalog")
+        return
+    for manifest in manifests:
         try:
             spec = Manifest(**manifest)
+            if not isinstance(spec.id, str) or not spec.id.isidentifier():
+                raise ValueError("invalid plugin id")
             config = settings.get(spec.id, {})
+            if not isinstance(config, dict):
+                config = {}
 
-            def scope(name):
+            def scope(name, config=config):
                 values = config.get(name, [])
                 if not isinstance(values, list) or not all(
                     isinstance(v, str) for v in values
@@ -46,7 +58,7 @@ def install(runtime, settings):
 
             spec = replace(spec, devices=scope("devices"), chats=scope("chats"))
 
-            def create():
+            def create(spec=spec, config=config):
                 module = import_module("." + spec.id, __package__)
                 return module.build(config.get("options", {}))
 

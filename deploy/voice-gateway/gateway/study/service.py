@@ -16,6 +16,15 @@ from .engine import allow_report, END, TTL, Engine, Turn, intent, plain
 
 class Service:
     def __init__(self, path, profiles, token="", board_token=""):
+        if not isinstance(profiles, dict):
+            raise ValueError("invalid profiles")
+        for profile in profiles.values():
+            for field in ("devices", "qq"):
+                values = profile.get(field, [])
+                if not isinstance(values, list) or not all(
+                    isinstance(v, str) and v for v in values
+                ):
+                    raise ValueError("invalid profile binding")
         self.household = None
         self.engine = Engine(path)
         self.profiles = profiles
@@ -34,7 +43,14 @@ class Service:
 
     async def notify(self, message, secret):
         from ..actions import actions
-        if actions.gate.decision(actions.now_context("notify"),actions.Action("notify","study.home",{}))!="allowed":
+
+        if (
+            actions.gate.decision(
+                actions.now_context("notify"),
+                actions.Action("notify", "study.home", {}),
+            )
+            != "allowed"
+        ):
             return
         try:
             async with httpx.AsyncClient(timeout=4) as client:
@@ -192,7 +208,7 @@ class Service:
                 else self.engine.store.report(person, 7)
             )
             return Turn(reply, key in self.engine.sessions)
-        self.bindings[key]=person
+        self.bindings[key] = person
         return await self.engine.handle(
             key, text, person, self.profiles[person].get("child", False), True
         )

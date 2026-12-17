@@ -68,6 +68,11 @@ def guard(provider, history_dir):
 
 
 class HandlesTest(unittest.TestCase):
+    def test_register_installs_bound_dispatcher(self):
+        hooks={}
+        qq_guard.register(types.SimpleNamespace(register_hook=hooks.__setitem__))
+        self.assertIsInstance(hooks["pre_gateway_dispatch"].__self__,qq_guard.Guard)
+
     def test_plain_text_dm_on_qq(self):
         self.assertTrue(qq_guard.handles(event()))
 

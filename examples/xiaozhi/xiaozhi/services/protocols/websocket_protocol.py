@@ -78,6 +78,7 @@ class WebsocketProtocol(Protocol):
                 # 发送客户端hello消息
                 hello_message = {
                     "type": "hello",
+                    "features": {"interaction": 1},
                     "version": 1,
                     "transport": "websocket",
                     "audio_params": {

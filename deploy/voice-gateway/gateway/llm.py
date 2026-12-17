@@ -73,14 +73,14 @@ def load_hermes_provider(provider_dir: Path, config: dict[str, Any], extra_dirs:
     search_dirs = [provider_dir, *[Path(d) for d in extra_dirs]]
     sibling_names = ("xq_actions", "ha", "scene_run", "voice_enroll")
     loaded_siblings: list[str] = []
-    for sib in sibling_names:
-        sib_path = next((d / f"{sib}.py" for d in search_dirs if (d / f"{sib}.py").is_file()), None)
-        if sib_path is not None:
-            saved[sib] = sys.modules.get(sib)
-            _load_file_module(sib, sib_path)
-            loaded_siblings.append(sib)
-
     try:
+        for sib in sibling_names:
+            sib_path = next((d / f"{sib}.py" for d in search_dirs if (d / f"{sib}.py").is_file()), None)
+            if sib_path is not None:
+                saved[sib] = sys.modules.get(sib)
+                loaded_siblings.append(sib)
+                _load_file_module(sib, sib_path)
+
         module = _load_file_module("xiaoqi_hermes_provider", hermes_path)
     finally:
         for name in (*stubs.keys(), *loaded_siblings):
@@ -201,6 +201,7 @@ class LLMBridge:
         thread = threading.Thread(target=worker, name=f"llm-{session_id[:8]}", daemon=True)
         thread.start()
 
+        get_task = None
         abort_wait = asyncio.create_task(abort_event.wait())
         try:
             while True:
@@ -226,3 +227,5 @@ class LLMBridge:
         finally:
             stop_thread.set()
             abort_wait.cancel()
+            if get_task is not None:
+                get_task.cancel()

@@ -32,7 +32,20 @@ class Household:
         self.members = members or {}
         self.by_chat = {}
         self.by_voice = {}
+        profiles = set()
         for mid, profile in self.members.items():
+            if not isinstance(mid, str) or not mid or not isinstance(profile, dict):
+                raise ValueError("invalid member")
+            for name in ("guardians", "qq", "voiceprints", "devices"):
+                values = profile.get(name, [])
+                if not isinstance(values, list) or any(
+                    not isinstance(v, str) or not v for v in values
+                ):
+                    raise ValueError("invalid binding list")
+            if profile.get("study"):
+                if profile["study"] in profiles:
+                    raise ValueError("ambiguous study profile")
+                profiles.add(profile["study"])
             for field, index in (("qq", self.by_chat), ("voiceprints", self.by_voice)):
                 for subject in profile.get(field, []):
                     if (

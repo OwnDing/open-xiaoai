@@ -25,7 +25,7 @@ from .llm import LLMBridge
 from .session import DeviceSession, SessionRegistry
 from .study.service import Service
 from .voiceprint import VoiceprintClient
-from .actions import Broker,actions
+from .actions import Broker, actions
 from .perception.http import configured
 from .proactive import Proactive
 from .runtime.identity import Household
@@ -62,19 +62,30 @@ class VoiceGatewayApp:
     def __init__(self, config: GatewayConfig, asr: Any | None = None, llm: LLMBridge | None = None):
         self.config = config
         self.started_at = time.time()
-        self.asr = asr if asr is not None else SenseVoiceASR(
-            model_dir=config.asr_config["model_dir"],
-            num_threads=int(config.asr_config.get("num_threads") or config.asr_threads),
-            language=str(config.asr_config.get("language") or "auto"),
-            use_itn=bool(config.asr_config.get("use_itn", True)),
-            max_audio_s=float(config.asr_config.get("max_audio_s") or config.max_audio_s),
+        self.asr = (
+            asr
+            if asr is not None
+            else SenseVoiceASR(
+                model_dir=config.asr_config["model_dir"],
+                num_threads=int(config.asr_config.get("num_threads") or config.asr_threads),
+                language=str(config.asr_config.get("language") or "auto"),
+                use_itn=bool(config.asr_config.get("use_itn", True)),
+                max_audio_s=float(config.asr_config.get("max_audio_s") or config.max_audio_s),
+            )
         )
-        self.llm = llm if llm is not None else LLMBridge.from_config(
-            config.hermes_provider_dir,
-            config.llm_config,
-            extra_dirs=(config.home_rules_dir,),
+        self.llm = (
+            llm
+            if llm is not None
+            else LLMBridge.from_config(
+                config.hermes_provider_dir,
+                config.llm_config,
+                extra_dirs=(config.home_rules_dir,),
+            )
         )
-        self.voiceprint = VoiceprintClient(config.voiceprint_config)
+        try:
+            self.voiceprint = VoiceprintClient(config.voiceprint_config)
+        except (ValueError, TypeError):
+            self.voiceprint = VoiceprintClient(None)
         self.health = AudioHealthSink(config.health_log_path)
         self.registry = SessionRegistry()
         try:
@@ -84,22 +95,30 @@ class VoiceGatewayApp:
             self.study = None
         self.runtime = build(self.study)
         settings = config.raw.get("xiaoqi") or {}
+        if not isinstance(settings, dict):
+            settings = {}
+        settings = dict(settings)
+        for collection in ("sources", "questions", "subscriptions"):
+            rows = settings.get(collection)
+            settings[collection] = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
         try:
             self.runtime.household = Household(settings.get("members"))
-        except (ValueError,AttributeError,TypeError):
+        except (ValueError, AttributeError, TypeError):
             log.warning("Invalid member bindings, using anonymous context")
         if self.study and settings.get("members"):
             self.study.household = self.runtime.household
         self.hub = configured(settings)
         self.broker = Broker()
         self.runtime.query = self._query
-        self.proactive=Proactive(self.hub,self.runtime,settings,self._busy)
+        self.proactive = Proactive(self.hub, self.runtime, settings, self._busy)
 
-    def _busy(self,target):
-        return any(s.session_id in self.runtime.sessions or s._listening or s.status_dict()["busy"]
-                   for s in self.registry.find(device_id=target))
+    def _busy(self, target):
+        return any(
+            s.session_id in self.runtime.sessions or s._listening or s.status_dict()["busy"]
+            for s in self.registry.find(device_id=target)
+        )
 
-    async def _query(self,turn):
+    async def _query(self, turn):
         return await self.broker.query(turn) or await self.hub.query(turn)
 
     async def handle_ws(self, ws: Any, _path: str = "") -> None:
@@ -132,7 +151,7 @@ class VoiceGatewayApp:
         app.router.add_post("/announce", self._http_announce)
         if self.study:
             self.study.routes(app, self.runtime)
-        runtime_http.configure(app,self.runtime,self.study)
+        runtime_http.configure(app, self.runtime, self.study)
         return app
 
     async def _http_health(self, _request: web.Request) -> web.Response:
@@ -154,6 +173,11 @@ class VoiceGatewayApp:
                 "uptime_s": round(time.time() - self.started_at, 1),
                 "rss_mb": _rss_mb(),
                 "output_mode": self.config.output_mode,
+                "activities": {name: entry.enabled for name, entry in self.runtime.entries.items()},
+                "active_sessions": len(self.runtime.sessions),
+                "perception_sources": len(self.hub.sources),
+                "mock_notifications": len(self.proactive.inbox),
+                "restricted_policy": actions.policy() is not None,
                 "asr": {
                     "model": str(getattr(self.asr, "model_path", "")),
                     "utterances": getattr(self.asr, "utterances", 0),

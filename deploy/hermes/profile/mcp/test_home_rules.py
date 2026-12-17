@@ -7,6 +7,7 @@ import unittest
 
 import os
 import tempfile
+from pathlib import Path
 
 from home_rules import announce, pending, rules, scene_index
 
@@ -256,12 +257,12 @@ class SceneIndexTests(unittest.TestCase):
             with open(path, "wb") as f:
                 f.write(self.SOUL.encode("utf-8"))
             self.assertEqual(scene_index.sync(path, [("我出门了", "关书房灯")]), "1 scene(s)")
-            text = open(path, "rb").read().decode("utf-8")
+            text = Path(path).read_bytes().decode("utf-8")
             self.assertIn("<!-- scenes:start -->\r\n- “我出门了”：关书房灯\r\n<!-- scenes:end -->", text)
             self.assertTrue(text.startswith("人设\r\n<!-- devices:end -->"))
             self.assertEqual(scene_index.sync(path, [("我出门了", "关书房灯")]), "unchanged")
             self.assertEqual(scene_index.sync(path, []), "0 scene(s)")
-            self.assertIn("（还没有）", open(path, encoding="utf-8").read())
+            self.assertIn("（还没有）", Path(path).read_text(encoding="utf-8"))
 
 
 

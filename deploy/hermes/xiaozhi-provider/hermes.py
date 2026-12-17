@@ -983,6 +983,11 @@ class LLMProvider(LLMProviderBase):
         request = _message_text(users[-1]) if users else ""
         sent = request  # the user text Hermes gets when a note is added
 
+        # Non-gateway callers may lack a Runtime (e.g. an unbound DM).
+        if re.search(r"翻译|用英语怎么说|用英文怎么说|假如|假设|练习说",request) and re.search(
+                r"开|关|音乐|播放|执行|启动|我回来了|解锁",request):
+            yield "这是在举例吗？需要操作时请单独说指令。"
+            return
         found = self.scenes.match(request) if self.scenes and users else None
         if found:
             phrase, entity_id, rest = found

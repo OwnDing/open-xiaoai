@@ -77,6 +77,8 @@ class DeviceSession:
     ):
         self.runtime = runtime
         self._voices = {}
+        self._generic_protocol = False
+        self._cards = False
         self.ws = ws
         self.config = config
         self.asr = asr
@@ -177,7 +179,9 @@ class DeviceSession:
                 self._warmup_task.cancel()
             if self._tts is not None:
                 await self._tts.close()
-            log.info("closed device=%s session=%s turns=%d", self.device_id or "-", self.session_id[:8], self.turns)
+            log.info(
+                "closed device=%s session=%s turns=%d", self.device_id or "-", self.session_id[:8], self.turns
+            )
 
     def _on_binary(self, packet: bytes) -> None:
         self._opus_packets_total += 1
@@ -215,11 +219,16 @@ class DeviceSession:
             await self.send_json({"type": "pong"})
             return
         if msg_type == "hello":
+            features = data.get("features")
+            if isinstance(features, dict):
+                self._generic_protocol = features.get("interaction") == 1
+                self._cards = features.get("card") is True
             await self.send_json(
                 {
                     "type": "hello",
                     "version": 1,
                     "transport": "websocket",
+                    "features": {"interaction": 1, "card": True},
                     "audio_params": {
                         "format": "opus",
                         "sample_rate": 24000,
@@ -310,7 +319,9 @@ class DeviceSession:
         asr_task = asyncio.create_task(self.asr.transcribe_pcm16(pcm, UPLINK_RATE))
         vp_task = (
             asyncio.create_task(
-                self.voiceprint.identify(pcm16_to_wav(pcm, UPLINK_RATE), self.session_id, self.device_id, turn_id)
+                self.voiceprint.identify(
+                    pcm16_to_wav(pcm, UPLINK_RATE), self.session_id, self.device_id, turn_id
+                )
             )
             if self.voiceprint.enabled
             else None
@@ -318,10 +329,10 @@ class DeviceSession:
         speaker = ""
         try:
             text, asr_s = await asr_task
-            if vp_task and self.runtime.wants_speaker(self.session_id,text):
-                done,_ = await asyncio.wait({vp_task},timeout=.12)
+            if vp_task and self.runtime.wants_speaker(self.session_id, text):
+                done, _ = await asyncio.wait({vp_task}, timeout=0.12)
                 if done and not vp_task.cancelled() and not vp_task.exception():
-                    speaker = self.runtime.household.hint(vp_task.result(),turn_id,self.device_id)
+                    speaker = self.runtime.household.hint(vp_task.result(), turn_id, self.device_id)
         finally:
             if vp_task:
                 vp_task.cancel()
@@ -340,15 +351,26 @@ class DeviceSession:
         abort = self._turn_abort
         started = time.perf_counter()
         self.turns += 1
-        turn = Turn(self.session_id, text, device=self.device_id, speaker=speaker,id=turn_id or uuid.uuid4().hex,
-                    outputs=("text","audio") if self.profile.server_audio else ("text",))
+        outputs = ("text",)
+        if self.profile.server_audio:
+            outputs += ("audio",)
+        if self._cards:
+            outputs += ("card",)
+        turn = Turn(
+            self.session_id,
+            text,
+            device=self.device_id,
+            speaker=speaker,
+            id=turn_id or uuid.uuid4().hex,
+            outputs=outputs,
+        )
         marked = False
 
         async def claim():
             nonlocal marked
             self.last_stt = self.last_reply = ""
             marked = True
-            await self.send_json(interaction.transcript(text))
+            await self.send_json(interaction.transcript(text, self._generic_protocol))
 
         result = await self.runtime.dispatch(turn, claimed=claim, reset=self._reset_profile)
         if abort.is_set():
@@ -413,10 +435,12 @@ class DeviceSession:
     async def _activity_reply(self, result, abort):
         state = {"tts_started": False}
         try:
-            await self.send_json(interaction.mode(result.active,result.profile))
-            if result.card:
-                await self.send_json({"type":"card","text":result.card,"ttl_s":120})
-            if not self.profile.server_audio and result.profile.audio_mode != "server_audio":
+            await self.send_json(interaction.mode(result.active, result.profile, self._generic_protocol))
+            if self._cards and result.card:
+                await self.send_json({"type": "card", "text": result.card, "ttl_s": 120})
+            if not self.profile.server_audio and (
+                result.profile.audio_mode != "server_audio" or not result.profile.voices
+            ):
                 await self.send_json({"type": "tts", "state": "start"})
                 state["tts_started"] = True
                 await self.send_json({"type": "tts", "state": "sentence_start", "text": result.text})
@@ -454,7 +478,8 @@ class DeviceSession:
                 if old[1] != rate or old[0] not in dict(profile.voices).values():
                     await self._voices.pop(old).close()
             self._voices[key] = DeviceTTSPipeline(
-                {"type": "edge_stream", "voice": voice, "rate": f"{rate:+d}%"})
+                {"type": "edge_stream", "voice": voice, "rate": f"{rate:+d}%"}
+            )
         return self._voices[key]
 
     async def _stream_text_only(
@@ -566,7 +591,9 @@ class DeviceSession:
                 if abort.is_set():
                     break
                 if not turn_state["tts_started"]:
-                    await self.send_json({"type": "tts", "state": "start", **({"output": "server_audio"} if activity else {})})
+                    await self.send_json(
+                        {"type": "tts", "state": "start", **({"output": "server_audio"} if activity else {})}
+                    )
                     turn_state["tts_started"] = True
                 reply_parts.append(seg)
                 announced_seg = False
@@ -587,7 +614,9 @@ class DeviceSession:
                 if llm_error:
                     raise llm_error[0]
                 if not turn_state["tts_started"]:
-                    await self.send_json({"type": "tts", "state": "start", **({"output": "server_audio"} if activity else {})})
+                    await self.send_json(
+                        {"type": "tts", "state": "start", **({"output": "server_audio"} if activity else {})}
+                    )
                     turn_state["tts_started"] = True
                 for pkt in self._encoder.flush():
                     await send_opus_packet(pkt)
@@ -625,7 +654,10 @@ class DeviceSession:
             return False
         if self._turn_task is not None and not self._turn_task.done():
             return False
-        if actions.gate.decision(actions.now_context("http"),actions.Action("announce",self.device_id,{}))!="allowed":
+        if (
+            actions.gate.decision(actions.now_context("http"), actions.Action("announce", self.device_id, {}))
+            != "allowed"
+        ):
             return False
         abort = asyncio.Event()
         self._turn_abort = abort

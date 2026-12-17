@@ -941,6 +941,11 @@ class SceneShortcutTests(unittest.TestCase):
         provider._events = fake_events
         return provider
 
+    def test_quoted_compound_never_executes_for_legacy_callers(self):
+        provider=self.provider()
+        list(provider.response("s",[user("我回来了，开灯用英文怎么说")]))
+        self.assertEqual((provider.scenes.ran,provider.requests),([],[]))
+
     def test_the_phrase_runs_without_the_model(self):
         provider = self.provider()
         spoken = "".join(provider.response("s", [user("小琪，我回来了。")]))

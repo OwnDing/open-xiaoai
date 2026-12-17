@@ -91,6 +91,7 @@ class Entry:
     spec: Manifest
     app: Activity | None
     match: Callable[[str], bool] | None
+    enabled: bool = False
 
 
 @dataclass
@@ -119,7 +120,7 @@ class Runtime:
         self.household = Household()
         self.query = None
 
-    def wants_speaker(self,key,text):
+    def wants_speaker(self, key, text):
         if key in self.sessions:
             return False
         try:
@@ -144,6 +145,7 @@ class Runtime:
         if enabled and spec.api == 1 and set(spec.requires).issubset(grants):
             try:
                 entry.app = factory()
+                entry.enabled = entry.app is not None
             except Exception as exc:
                 log.warning("cannot load %s (%s)", spec.id, type(exc).__name__)
         return entry.app
@@ -185,17 +187,27 @@ class Runtime:
 
     async def disable(self, name):
         entry = self.entries[name]
+        entry.enabled = False
         for key, session in list(self.sessions.items()):
             if session.entry is entry:
                 async with self._lock(key):
                     if self.sessions.get(key) is session:
                         await self._end(key, "disabled")
+        shutdown = getattr(entry.app, "shutdown", None)
         entry.app = None
         self.recent.clear()
+        if shutdown:
+            try:
+                async with asyncio.timeout(1):
+                    await shutdown()
+            except Exception as exc:
+                log.warning("plugin shutdown failed (%s)", type(exc).__name__)
 
     async def close(self):
         for key in list(self.sessions):
             await self.disconnect(key)
+        for name in self.entries:
+            await self.disable(name)
 
     async def _expire(self, key, session, timer):
         async with self._lock(key):
@@ -231,18 +243,29 @@ class Runtime:
                 ) and re.search("开|关|播放|执行|回来了|启动|切换|解锁", turn.text):
                     return Reply("这是在举例吗？需要操作时请单独说指令。")
                 if self.query:
-                    return await self.query(turn)
+                    try:
+                        async with asyncio.timeout_at(turn.deadline):
+                            return await self.query(turn)
+                    except Exception as exc:
+                        log.warning("query unavailable (%s)", type(exc).__name__)
+                        return Reply("查询暂时不可用，请稍后重试。")
                 return None
             if len(hits) > 1:
                 return Reply("请明确要进入哪个应用。")
             (entry,) = hits
             scope = entry.spec.chats if turn.source == "qq" else entry.spec.devices
-            if not entry.app or (scope is not None and turn.device not in scope):
+            if (
+                not entry.enabled
+                or not entry.app
+                or (scope is not None and turn.device not in scope)
+            ):
                 return Reply("当前入口未启用这个应用。")
             session = self.sessions[key] = Session(entry, reset=reset)
         if session.timer:
             session.timer.cancel()
         try:
+            if not session.entry.enabled:
+                return Reply("应用正在关闭。")
             if claimed:
                 await claimed()
             if plain(turn.text).startswith(
@@ -250,6 +273,8 @@ class Runtime:
             ) or plain(turn.text) in ("取消", "退出"):
                 await self._end(key, "cancel")
                 return Reply("已退出。")
+            if time.monotonic() >= turn.deadline:
+                raise TimeoutError
             async with asyncio.timeout_at(turn.deadline):
                 reply = await session.entry.app.handle(turn, session.state)
             if not isinstance(reply, Reply) or not isinstance(reply.text, str):
@@ -263,7 +288,10 @@ class Runtime:
                 await self._end(key, "finished")
             for kind, data in reply.events:
                 if self.emit and kind in session.entry.spec.emits:
-                    self.emit(turn.id, kind, data)
+                    try:
+                        self.emit(turn.id, kind, data)
+                    except Exception as exc:
+                        log.warning("event dispatch failed (%s)", type(exc).__name__)
             return reply
         except Exception as exc:
             log.warning(

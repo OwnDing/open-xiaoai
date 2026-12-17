@@ -40,6 +40,7 @@ class XiaozhiConnection:
         )
         await self._ws.send(json.dumps({
             "type": "hello",
+            "features": {"interaction": 1},
             "version": 1,
             "transport": "websocket",
             "audio_params": {"format": "opus", "sample_rate": UPLINK_RATE, "channels": 1, "frame_duration": 60},

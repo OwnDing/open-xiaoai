@@ -106,7 +106,7 @@ class Hub:
             *(
                 self.refresh(s)
                 for s in self.sources.values()
-                if (s.kind, s.scope) == (kind, scope) and hasattr(s,"snapshot")
+                if (s.kind, s.scope) == (kind, scope) and hasattr(s, "snapshot")
             )
         )
         return self.latest(kind, scope)

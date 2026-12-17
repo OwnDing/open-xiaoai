@@ -28,11 +28,7 @@ class VoiceprintClient:
         parsed = urlparse(url)
         self.enabled = bool(parsed.scheme and parsed.netloc)
         self.base_url = f"{parsed.scheme}://{parsed.netloc}" if self.enabled else ""
-        self.api_key = (
-            str(cfg.get("key") or parse_qs(parsed.query).get("key", [""])[0])
-            if self.enabled
-            else ""
-        )
+        self.api_key = str(cfg.get("key") or parse_qs(parsed.query).get("key", [""])[0]) if self.enabled else ""
         self.timeout_s = float(cfg.get("timeout_s", 1.5)) if self.enabled else 0.0
         self._down_until = 0.0
         self._session: aiohttp.ClientSession | None = None
@@ -44,7 +40,9 @@ class VoiceprintClient:
             self._session = aiohttp.ClientSession()
         return self._session
 
-    async def identify(self, wav_bytes: bytes, session_id: str, device_id: str, turn_id: str) -> Evidence | None:
+    async def identify(
+        self, wav_bytes: bytes, session_id: str, device_id: str, turn_id: str
+    ) -> Evidence | None:
         if not self.enabled or not wav_bytes or time.monotonic() < self._down_until:
             return
         form = aiohttp.FormData()
