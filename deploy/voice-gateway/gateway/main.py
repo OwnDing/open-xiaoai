@@ -6,16 +6,17 @@ import asyncio
 import hmac
 import logging
 import os
-from pathlib import Path
 import resource
 import signal
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
-from aiohttp import web
 import websockets
+from aiohttp import web
 
+from .apps.catalog import build
 from .asr import SenseVoiceASR
 from .config import GatewayConfig
 from .health import AudioHealthSink
@@ -71,7 +72,12 @@ class VoiceGatewayApp:
         self.voiceprint = VoiceprintClient(config.voiceprint_config)
         self.health = AudioHealthSink(config.health_log_path)
         self.registry = SessionRegistry()
-        self.study = Service.configured()
+        try:
+            self.study = Service.configured()
+        except Exception as exc:
+            log.warning("English unavailable (%s)", type(exc).__name__)
+            self.study = None
+        self.runtime = build(self.study)
 
     async def handle_ws(self, ws: Any, _path: str = "") -> None:
         device_id = _header(ws, "Device-Id")
@@ -86,7 +92,7 @@ class VoiceGatewayApp:
             registry=self.registry,
             device_id=device_id,
             client_id=client_id,
-            study=self.study,
+            runtime=self.runtime,
         )
         await session.run()
 
@@ -158,6 +164,7 @@ class VoiceGatewayApp:
         return web.json_response({"delivered": delivered, "busy": busy})
 
     async def close(self) -> None:
+        await self.runtime.close()
         if self.study:
             await self.study.close()
         await self.voiceprint.close()

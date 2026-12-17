@@ -348,8 +348,10 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
 
     async def test_study_never_reaches_home_and_restores_native(self):
         from gateway.study.service import Service
+        from gateway.apps.catalog import build
         device = "aa:bb:cc:dd:ee:01"
         self.app.study = Service(":memory:", {"student": {"devices": [device], "child": True}})
+        self.app.runtime = build(self.app.study)
         ws, sid = await self._connect(device)
 
         async def ask(text):
@@ -387,6 +389,7 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
     async def test_household_side_effects(self):
         from unittest.mock import Mock, AsyncMock
         from gateway.study.service import Service
+        from gateway.apps.catalog import build
         from gateway.llm import load_hermes_provider
 
         root = ROOT.parent / "hermes"
@@ -402,6 +405,7 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
         provider.music.handle.side_effect = lambda text: "播放了。" if text == "播放音乐" else None
         self.app.llm = LLMBridge(provider)
         self.app.study = Service(":memory:", {"student": {"devices": ["mic"]}})
+        self.app.runtime = build(self.app.study)
         self.app.study.notify = AsyncMock()
         ws, sid = await self._connect("mic")
         session, = self.app.registry.all()

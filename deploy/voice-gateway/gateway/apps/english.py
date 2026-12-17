@@ -1,0 +1,64 @@
+"""Adapter around the existing SQLite-backed curriculum."""
+
+import os
+
+from ..runtime import InteractionProfile, Manifest, Reply
+from ..study.engine import END, TTL, intent, plain
+
+SPEC = Manifest(
+    "english",
+    ("开始英语学习", "继续学英语"),
+    TTL,
+    requires=("storage.private",),
+    emits=("english.lesson.completed.v1",),
+)
+
+
+def matches(text):
+    return intent(text) or any(
+        plain(text).startswith(word) for word in END if word != "退出"
+    )
+
+
+class English:
+    def __init__(self, service):
+        self.service = service
+
+    async def handle(self, turn, state):
+        text = turn.text
+        tail = False
+        cmd = plain(text)
+        for word in sorted(END - {"退出"}, key=len, reverse=True):
+            if cmd.startswith(word) and cmd != word:
+                text, tail = word, True
+                break
+        service = self.service
+        person = service.bindings.get(turn.key)
+        result = await service.voice(turn.key, turn.device, text, turn.speaker)
+        profile = InteractionProfile(
+            result.silence,
+            audio_mode="server_audio"
+            if os.getenv("STUDY_XIAOMI_AUDIO") == "1"
+            else "default",
+            language="mixed",
+            rate=result.rate,
+            voices=(
+                ("en", os.getenv("STUDY_EN_VOICE") or "en-US-JennyNeural"),
+                ("zh", os.getenv("STUDY_ZH_VOICE") or "zh-CN-XiaoxiaoNeural"),
+            ),
+        )
+        events = (
+            (("english.lesson.completed.v1", {"profile": person}),)
+            if result.completed and person
+            else ()
+        )
+        return Reply(
+            result.text + ("其他指令请再说一次。" if tail else ""),
+            result.active,
+            card=result.card,
+            profile=profile,
+            events=events,
+        )
+
+    async def close(self, key, reason):
+        self.service.forget(key)

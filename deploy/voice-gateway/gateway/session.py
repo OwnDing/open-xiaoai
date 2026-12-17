@@ -3,22 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 import json
 import logging
-import os
 import re
 import time
-from typing import Any
 import uuid
+from datetime import datetime
+from typing import Any
 
+from . import interaction
 from .config import DeviceProfile, GatewayConfig
 from .health import AudioHealthSink
 from .llm import LLMBridge
-from .opus import ContinuousOpusEncoder24k, OpusDecoder16k, UPLINK_RATE, pcm16_to_wav
+from .opus import UPLINK_RATE, ContinuousOpusEncoder24k, OpusDecoder16k, pcm16_to_wav
+from .runtime import Runtime, Turn
 from .text import SentenceSplitter, clean_markdown, spoken_len
-from .study.engine import TTL
-from .study.service import Service
 from .tts import DeviceTTSPipeline
 from .voiceprint import VoiceprintClient
 
@@ -73,12 +72,10 @@ class DeviceSession:
         registry: SessionRegistry,
         device_id: str,
         client_id: str,
-        study: Service | None = None,
+        runtime: Runtime,
     ):
-        self.study = study
-        self._speaker = None
-        self._study_tts = {}
-        self._study_timer = None
+        self.runtime = runtime
+        self._voices = {}
         self.ws = ws
         self.config = config
         self.asr = asr
@@ -171,12 +168,9 @@ class DeviceSession:
         finally:
             self._closed = True
             self.registry.remove(self)
-            if self._study_timer:
-                self._study_timer.cancel()
-            if self.study:
-                self.study.forget(self.session_id)
             await self._cancel_turn()
-            for pipeline in self._study_tts.values():
+            await self.runtime.disconnect(self.session_id)
+            for pipeline in self._voices.values():
                 await pipeline.close()
             if self._warmup_task is not None and not self._warmup_task.done():
                 self._warmup_task.cancel()
@@ -319,10 +313,11 @@ class DeviceSession:
             if self.voiceprint.enabled
             else None
         )
+        speaker = ""
         try:
             text, asr_s = await asr_task
             if vp_task is not None:
-                self._speaker = await vp_task
+                speaker = await vp_task or ""
         except asyncio.CancelledError:
             asr_task.cancel()
             if vp_task is not None:
@@ -336,15 +331,29 @@ class DeviceSession:
             log.info("ASR empty device=%s frames=%d %.2fs", self.device_id, len(frames), asr_s)
             return
         log.info("ASR device=%s %.2fs (total %.2fs)", self.device_id, asr_s, time.perf_counter() - t0)
-        await self._run_text_turn(text)
+        await self._run_text_turn(text, speaker)
 
-    async def _run_text_turn(self, text: str) -> None:
+    async def _run_text_turn(self, text: str, speaker="") -> None:
         abort = self._turn_abort
         started = time.perf_counter()
         self.turns += 1
-        if self.study and self.study.route(self.session_id, text):
+        turn = Turn(self.session_id, text, device=self.device_id, speaker=speaker,
+                    outputs=("text","audio") if self.profile.server_audio else ("text",))
+        marked = False
+
+        async def claim():
+            nonlocal marked
             self.last_stt = self.last_reply = ""
-            await self._study_turn(text, abort)
+            marked = True
+            await self.send_json(interaction.transcript(text))
+
+        result = await self.runtime.dispatch(turn, claimed=claim, reset=self._reset_profile)
+        if abort.is_set():
+            return
+        if result is not None:
+            if not marked:
+                await claim()
+            await self._activity_reply(result, abort)
             return
         self.last_stt = text
         self.last_reply = ""
@@ -365,7 +374,7 @@ class DeviceSession:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.exception("Turn failed device=%s text=%r: %s", self.device_id, text[:40], exc)
+            log.warning("Turn failed device=%s error=%s", self.device_id, type(exc).__name__)
             if not abort.is_set():
                 fallback = "抱歉，刚才处理出了点问题，你再说一遍吧。"
                 if not turn_state["tts_started"]:
@@ -388,33 +397,21 @@ class DeviceSession:
         if full_reply and not abort.is_set():
             self._append_history(text, full_reply)
         log.info(
-            "turn done device=%s %.2fs aborted=%s reply=%s",
+            "turn done device=%s %.2fs aborted=%s turn=%s",
             self.device_id,
             time.perf_counter() - started,
             abort.is_set(),
-            full_reply[:60],
+            turn.id,
         )
 
-    async def _expire_study(self):
-        self.study.forget(self.session_id)
-        await self.send_json({"type": "session_mode", "mode": "normal"})
+    async def _reset_profile(self):
+        await self.send_json(interaction.mode())
 
-    async def _study_turn(self, text, abort):
-        # Mark STT before awaiting a remote tutor so clients do not treat
-        # practice words (including "goodbye") as terminal commands.
-        start = time.monotonic()
-        await self.send_json({"type": "stt", "text": text, "study": True})
-        if self._study_timer:
-            self._study_timer.cancel()
+    async def _activity_reply(self, result, abort):
         state = {"tts_started": False}
         try:
-            result = await self.study.voice(self.session_id, self.device_id, text, self._speaker)
-            if abort.is_set():
-                return
-            log.info("study reply ready device=%s elapsed=%.3fs", self.device_id, time.monotonic() - start)
-            await self.send_json({"type": "session_mode", "mode": "study" if result.active else "normal",
-                                  "silence_ms": result.silence})
-            if not self.profile.server_audio and os.getenv("STUDY_XIAOMI_AUDIO") != "1":
+            await self.send_json(interaction.mode(result.active,result.profile))
+            if not self.profile.server_audio and result.profile.audio_mode != "server_audio":
                 await self.send_json({"type": "tts", "state": "start"})
                 state["tts_started"] = True
                 await self.send_json({"type": "tts", "state": "sentence_start", "text": result.text})
@@ -423,12 +420,12 @@ class DeviceSession:
                     self._encoder = ContinuousOpusEncoder24k()
                 await self._stream_server_audio([], abort, [], state, result)
         except Exception:
-            log.exception("Study turn failed")
+            log.exception("Activity output failed")
             if not abort.is_set():
                 if not state["tts_started"]:
                     await self.send_json({"type": "tts", "state": "start"})
                     state["tts_started"] = True
-                fallback = "英语服务暂时不可用，请稍后重试。"
+                fallback = "语音服务暂时不可用，请稍后重试。"
                 if self.profile.server_audio:
                     await self._speak_single_audio(fallback, abort)
                 else:
@@ -437,24 +434,23 @@ class DeviceSession:
                         await self.send_json({"type": "tts", "state": "start"})
                     await self.send_json({"type": "tts", "state": "sentence_start", "text": fallback})
         finally:
-            if self.session_id in self.study.bindings and not self._closed:
-                self._study_timer = asyncio.get_running_loop().call_later(
-                    TTL, lambda: asyncio.create_task(self._expire_study()))
             if state["tts_started"] and not self._closed:
                 await self.send_json({"type": "tts", "state": "stop"})
 
-    async def _lesson_voice(self, seg, rate):
+    async def _select_voice(self, seg, profile):
         lang = "en" if re.search("[a-zA-Z]", seg) and not re.search("[一-龥]", seg) else "zh"
-        voice = (os.getenv("STUDY_EN_VOICE") or "en-US-JennyNeural") if lang == "en" else (
-            os.getenv("STUDY_ZH_VOICE") or "zh-CN-XiaoxiaoNeural")
-        key = (lang, rate)
-        if key not in self._study_tts:
-            for old in list(self._study_tts):
-                if old[1] != rate:
-                    await self._study_tts.pop(old).close()
-            self._study_tts[key] = DeviceTTSPipeline(
+        voice = dict(profile.voices).get(lang)
+        if not voice:
+            return self._tts
+        rate = profile.rate
+        key = (voice, rate)
+        if key not in self._voices:
+            for old in list(self._voices):
+                if old[1] != rate or old[0] not in dict(profile.voices).values():
+                    await self._voices.pop(old).close()
+            self._voices[key] = DeviceTTSPipeline(
                 {"type": "edge_stream", "voice": voice, "rate": f"{rate:+d}%"})
-        return self._study_tts[key]
+        return self._voices[key]
 
     async def _stream_text_only(
         self,
@@ -494,7 +490,7 @@ class DeviceSession:
         abort: asyncio.Event,
         reply_parts: list[str],
         turn_state: dict[str, bool],
-        lesson=None,
+        activity=None,
     ) -> None:
         assert self._encoder is not None
         self._encoder.reset()
@@ -504,10 +500,12 @@ class DeviceSession:
         async def producer() -> None:
             splitter = SentenceSplitter()
             try:
-                if lesson is not None:
-                    # Keep the English example in its own voice even when
-                    # short commas in the middle of a Chinese prompt coalesce.
-                    for seg in splitter.feed(lesson.text) + splitter.flush():
+                if activity is not None:
+                    # Split mixed-language segments only for multilingual voices.
+                    for seg in splitter.feed(activity.text) + splitter.flush():
+                        if not activity.profile.voices:
+                            await seg_queue.put(seg)
+                            continue
                         for part in re.findall(r"[a-zA-Z][a-zA-Z0-9 .,!?，’'\-]*|[^a-zA-Z]+", seg):
                             if spoken_len(part):
                                 await seg_queue.put(part.strip())
@@ -539,8 +537,8 @@ class DeviceSession:
             if abort.is_set():
                 return
             now = time.monotonic()
-            if not sent_packets and lesson is not None:
-                log.info("study first Opus device=%s tts=%.3fs", self.device_id, now - synthesis_start)
+            if not sent_packets and activity is not None:
+                log.info("activity first Opus device=%s tts=%.3fs", self.device_id, now - synthesis_start)
             if sent_packets < PREBUFFER_PACKETS:
                 await self.send_audio(pkt)
                 sent_packets += 1
@@ -563,11 +561,11 @@ class DeviceSession:
                 if abort.is_set():
                     break
                 if not turn_state["tts_started"]:
-                    await self.send_json({"type": "tts", "state": "start", **({"output": "server_audio"} if lesson else {})})
+                    await self.send_json({"type": "tts", "state": "start", **({"output": "server_audio"} if activity else {})})
                     turn_state["tts_started"] = True
                 reply_parts.append(seg)
                 announced_seg = False
-                pipeline = await self._lesson_voice(seg, lesson.rate) if lesson else self._tts
+                pipeline = await self._select_voice(seg, activity.profile) if activity else self._tts
                 async for pcm in pipeline.stream_pcm(seg, abort):
                     if abort.is_set():
                         break
@@ -584,7 +582,7 @@ class DeviceSession:
                 if llm_error:
                     raise llm_error[0]
                 if not turn_state["tts_started"]:
-                    await self.send_json({"type": "tts", "state": "start", **({"output": "server_audio"} if lesson else {})})
+                    await self.send_json({"type": "tts", "state": "start", **({"output": "server_audio"} if activity else {})})
                     turn_state["tts_started"] = True
                 for pkt in self._encoder.flush():
                     await send_opus_packet(pkt)
@@ -618,7 +616,7 @@ class DeviceSession:
     async def announce(self, text: str) -> bool:
         """Push a proactive spoken announcement to this terminal if idle."""
         clean = clean_markdown(text).strip()
-        if not clean or self._closed:
+        if not clean or self._closed or self._listening or self.session_id in self.runtime.sessions:
             return False
         if self._turn_task is not None and not self._turn_task.done():
             return False
