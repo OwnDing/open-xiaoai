@@ -302,6 +302,21 @@ SCHEDULE_RETRY_NOTE = (
 # or report the past, back up "开了"; a Home Assistant lookup backs up "开着".
 ACT_TOOLS = ("ha_call_service", "mcp__home_rules__", "mcp__home_history__", "mcp__tv_control__", "cronjob")
 LOOK_TOOLS = ("ha_",)
+UNKNOWN_WRITE = "已请求操作，结果还不确定，请先核实。"
+
+
+def may_have_written(tool):
+    # A tool event is not a result. Never ask a second agent turn to repeat a write.
+    if tool in ("mcp__tv_control__tv_status", "mcp__tv_control__tv_screen"):
+        return False
+    return tool.startswith((
+        "ha_call_service", "mcp__home_rules__ha_call_service", "cronjob",
+        "mcp__home_rules__home_rule_run", RULE_CONFIRM_TOOL, TV_TOOLS,
+        "mcp__xiaoqi_music__music_play", "mcp__xiaoqi_music__music_control",
+    ))
+
+
+
 CLAIM_SUBJECT = re.compile(DEVICE_WORDS.pattern + r"|场景|两盏|几盏|全屋|所有|状态")
 DONE_VERB = re.compile(
     r"(?:打开|关掉|关上|关闭|开启|启动|停止|暂停|切换|开|(?<!开)关|亮|灭|调好|设好)(?:好|完|上|掉|起来|成功)?了(?![吗么没嘛吧？?])"
@@ -763,12 +778,15 @@ class MusicShortcut:
             resp.raise_for_status()
             data = resp.json()
         except Exception as e:
-            if isinstance(e,TimeoutError) or "Timeout" in type(e).__name__:
-                return "音乐操作结果未知，请先核实。"
-            logger.bind(tag=TAG).warning("音乐桥接不可用")
+            # Only known pre-send failures can safely be delegated to the agent.
+            if isinstance(e, ConnectionRefusedError) or type(e).__name__ in ("ConnectError", "ConnectTimeout", "PoolTimeout"):
+                logger.bind(tag=TAG).warning("音乐桥接未连接")
+                return None
+            return "音乐操作结果未知，请先核实。"
+        if isinstance(data, dict) and data.get("handled") is False:
             return None
-        if not data.get("handled"):
-            return None
+        if not isinstance(data, dict) or data.get("handled") is not True:
+            return "音乐操作结果未知，请先核实。"
         return str(data.get("say") or "")
 
 
@@ -808,6 +826,8 @@ class SceneShortcut:
 
 
 class LLMProvider(LLMProviderBase):
+    supports_cancellation = True
+
     def __init__(self, config):
         self.base_url = (config.get("base_url") or config.get("url") or "http://hermes:8642/v1").rstrip("/")
         self.api_key = config.get("api_key", "")
@@ -855,11 +875,15 @@ class LLMProvider(LLMProviderBase):
             body["max_tokens"] = int(self.max_tokens)
         headers = {"Authorization": f"Bearer {self.api_key}"}
         event = None
+        if xq_actions.cancelled.get()():
+            return
         with self.client.stream(
             "POST", f"{self.base_url}/chat/completions", json=body, headers=headers
         ) as resp:
             resp.raise_for_status()
             for line in resp.iter_lines():
+                if xq_actions.cancelled.get()():
+                    return
                 if not line:
                     event = None
                     continue
@@ -959,10 +983,13 @@ class LLMProvider(LLMProviderBase):
 
     def response(self, session_id, dialogue, **kwargs):
         source="qq" if session_id and session_id.startswith("qq-") else "voice"
-        token=xq_actions.current.set(xq_actions.now_context(source))
+        token = xq_actions.current.set(xq_actions.now_context(source))
+        cancel_token = xq_actions.cancelled.set(kwargs.pop("cancelled", lambda: False))
         try:
-            yield from self._respond(session_id,dialogue,**kwargs)
+            if not xq_actions.cancelled.get()():
+                yield from self._respond(session_id, dialogue, **kwargs)
         finally:
+            xq_actions.cancelled.reset(cancel_token)
             xq_actions.current.reset(token)
 
     def _respond(self, session_id, dialogue, **kwargs):
@@ -984,32 +1011,36 @@ class LLMProvider(LLMProviderBase):
         sent = request  # the user text Hermes gets when a note is added
 
         # Non-gateway callers may lack a Runtime (e.g. an unbound DM).
-        if re.search(r"翻译|用英语怎么说|用英文怎么说|假如|假设|练习说",request) and re.search(
+        if re.search(r'翻译|英[语文].*怎么[说讲]|假如|假设|练习说|比如说|这句话|什么意思|^(?:你好)?(?:小七)?[“「"]',request) and re.search(
                 r"开|关|音乐|播放|执行|启动|我回来了|解锁",request):
             yield "这是在举例吗？需要操作时请单独说指令。"
             return
         found = self.scenes.match(request) if self.scenes and users else None
+        if xq_actions.cancelled.get()():
+            return
         if found:
             phrase, entity_id, rest = found
             result, said = self.scenes.run(phrase, entity_id)
-            logger.bind(tag=TAG).info(f"场景口令“{phrase}”已直接执行: {said} {result}")
+            logger.bind(tag=TAG).info("场景快捷处理结束")
             yield said
-            if not rest:
+            if not rest or result.get("error") or result.get("failed"):
                 return
             # "我回来了，把空调开到二十六度": the model handles the rest only.
             scene_note = SCENE_DONE_NOTE.format(scene=phrase, said=said)
             dialogue = self._with_note(dialogue, rest, scene_note)
             request, sent = rest, f"{rest}\n{scene_note}"
 
+        if xq_actions.cancelled.get()():
+            return
         said = self.music.handle(request) if self.music and users else None
         if said is not None:
-            logger.bind(tag=TAG).info(f"音乐请求已由桥接处理: {request} -> {said!r}")
+            logger.bind(tag=TAG).info("音乐请求已由桥接处理")
             if said:
                 yield said
             return
 
         if self.tool_guard and is_unclear_after_schedule(dialogue, request):
-            logger.bind(tag=TAG).warning(f"刚定好定时任务，这句没说设备和时间，只回答或反问: {request}")
+            logger.bind(tag=TAG).warning("定时任务后缺少设备和时间，只回答或反问")
             dialogue = self._with_note(dialogue, sent, UNCLEAR_NOTE)
             required = note = reason = None
         elif self.tool_guard and confirms_rule(dialogue, request) == "save":
@@ -1055,16 +1086,17 @@ class LLMProvider(LLMProviderBase):
                 # narrates around its tools ("我先读取家庭规则技能……", "用户已经确认，").
                 events = self._after_last_tool(events)
             yield from self._clean(self._with_search_filler(events, state))
+            if claim.get("write") and (claim.get("need") or not state["spoken"]):
+                yield UNKNOWN_WRITE
+                return
             if claim.get("need"):
-                logger.bind(tag=TAG).warning(f"没有调用工具就说做了，已丢弃并重试: {request} -> {claim['held'][:60]}")
+                logger.bind(tag=TAG).warning("缺少工具调用，已丢弃并重试")
                 note = CLAIM_NOTES.get(claim["need"], STATE_RETRY_NOTE)
                 yield from self._final_attempt(self._with_note(dialogue, sent, note), context=context)
                 return
             if state["spoken"]:
                 return
-            logger.bind(tag=TAG).warning(
-                f"只回复了“{state['held'].strip()[:20]}”没有真正查询，已重试: {request} 调用过: {state['tools']}"
-            )
+            logger.bind(tag=TAG).warning("没有查询结果，已重试")
             acting = [t for t in state["tools"] if t.startswith(ACT_TOOLS)]
             retry_note = SILENT_AFTER_TOOLS_NOTE.format(tools="、".join(dict.fromkeys(acting))) if acting else FILLER_RETRY_NOTE
             yield from self._final_attempt(self._with_note(dialogue, sent, retry_note), self.search_failed_reply,
@@ -1085,25 +1117,29 @@ class LLMProvider(LLMProviderBase):
                         # ("我查一下", "I'll check the lights."): drop it.
                         state["held"] = []
                 elif state["used_tool"]:
+                    if value.strip():
+                        state["spoken"] = True
                     yield value
                 else:
                     state["held"].append(value)
 
         yield from self._clean(guarded())
+        if claim.get("write") and (claim.get("need") or not state.get("spoken")):
+            yield UNKNOWN_WRITE
+            return
         if state["used_tool"] and not claim.get("need"):
             return
 
         held = "".join(state["held"])
         if not claim.get("need") and note in (RETRY_NOTE, SCHEDULE_RETRY_NOTE, NOT_DONE_NOTE) and is_clarifying(held):
-            logger.bind(tag=TAG).warning(f"{reason}，但回答是反问，保留: {request} -> {held[:60]}")
+            logger.bind(tag=TAG).warning(f"{reason}，但回答是反问，保留")
             yield from self._clean(iter([held]))
             return
-        held = claim.get("held") or held
         if claim.get("need") in ("check", "delete_check"):
             # A rule read back unchecked: "……一分钟之后自动关厨房灯" is also a command,
             # whose note would switch the light now.
             note, reason = CLAIM_NOTES[claim["need"]], "没有检查就问要不要保存或删除"
-        logger.bind(tag=TAG).warning(f"{reason}，已丢弃回答并重试: {request} -> {held[:60]}")
+        logger.bind(tag=TAG).warning(f"{reason}，已丢弃回答并重试")
         yield from self._final_attempt(self._with_note(dialogue, sent, note), context=context)
 
     @staticmethod
@@ -1123,8 +1159,11 @@ class LLMProvider(LLMProviderBase):
         """The one retry. A claim that still has no tool behind it is not spoken either."""
         claim, state = dict(context or {}), {"spoken": False, "held": ""}
         yield from self._clean(self._with_search_filler(self._claim_checked(self._events(dialogue), claim), state))
+        if claim.get("write") and (claim.get("need") or not state["spoken"]):
+            yield UNKNOWN_WRITE
+            return
         if claim.get("need"):
-            logger.bind(tag=TAG).warning(f"重试后仍没有调用工具就说做了: {claim['held'][:60]}")
+            logger.bind(tag=TAG).warning("重试后仍缺少工具调用")
             yield {"act": self.claim_failed_reply, "save": self.save_failed_reply, "check": self.save_failed_reply,
                    "delete": self.delete_failed_reply, "delete_check": self.delete_failed_reply,
                    "tv": self.claim_failed_reply}.get(claim["need"], self.state_failed_reply)
@@ -1162,6 +1201,8 @@ class LLMProvider(LLMProviderBase):
                     else:
                         yield "text", pending
                     pending = ""
+                if may_have_written(value):
+                    claim["write"] = True
                 acted = acted or value.startswith(ACT_TOOLS)
                 looked = looked or acted or value.startswith(LOOK_TOOLS)
                 saved = saved or value.startswith(RULE_CONFIRM_TOOL)

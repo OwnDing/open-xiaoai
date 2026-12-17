@@ -120,6 +120,8 @@ def home_rule_save(
     ok=false with problems: fix them or ask the user; nothing is saved.
     summary: one Chinese sentence describing it, used when reading back and listing.
     """
+    if os.getenv("XIAOQI_POLICY"):
+        return {"ok": False, "problems": ["受限模式下无法通过模型修改家庭规则。"]}
     dump = lambda m: m.model_dump(by_alias=True, exclude_none=True)  # noqa: E731
     args = {"actions": [dump(a) for a in actions], "trigger": dump(trigger) if trigger else None,
             "conditions": [dump(c) for c in conditions or []], "summary": summary, "once": once}
@@ -196,6 +198,8 @@ def home_rule_confirm(names: Optional[list[str]] = None) -> dict[str, Any]:
     `saved` and `deleted` are what happened now: tell the user only those. Anything you
     read back that is in neither was NOT done; check it first.
     """
+    if os.getenv("XIAOQI_POLICY"):
+        return {"ok": False, "problems": ["受限模式下无法通过模型修改家庭规则。"]}
     to_do, already = PENDING.batch(names)
     if not to_do:
         if already:
@@ -300,6 +304,8 @@ def home_rule_delete(
     what is in its `deleted` is gone. Several at once go in names, in this one call:
     a voice turn has only a few tool calls.
     """
+    if os.getenv("XIAOQI_POLICY"):
+        return {"ok": False, "problems": ["受限模式下无法通过模型修改家庭规则。"]}
     wanted = [n for n in [name, *(names or [])] if n and n.strip()]
     if not wanted:
         return {"ok": False, "problems": ["要说删除哪一个"]}
@@ -386,7 +392,8 @@ if os.getenv("XIAOQI_POLICY"):
     @server.tool()
     def ha_get_state(entity_id:str) -> dict:
         """Read current state for one public entity."""
-        if entity_id not in (xq_actions.policy() or {}).get("read",[]):
+        allowed = (xq_actions.policy() or {}).get("read", [])
+        if not isinstance(allowed, list) or entity_id not in allowed:
             return {"status":"denied"}
         return {"state":_ha().state(entity_id).get("state")}
 

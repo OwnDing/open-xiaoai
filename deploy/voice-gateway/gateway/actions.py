@@ -80,11 +80,14 @@ class Broker:
             if text.startswith("申请操作 "):
                 rows = (self.gate.load() or {}).get("private", {}).get(turn.member, [])
                 row = next(r for r in rows if r["name"] == text[5:].strip())
-                ctx = actions.Context("qq", turn.id, now + 60, turn.member)
+                ctx = actions.Context(
+                    "qq",
+                    actions.fingerprint([turn.key, turn.id]),
+                    now + 60,
+                    turn.member,
+                )
                 action = actions.parse(row)
-                if self.gate.decision(ctx, action) != "confirm":
-                    return Reply("无法申请该操作。")
-                result = self.gate.execute(ctx, action, self.send)
+                result = self.gate.challenge(ctx, action)
                 if result.status == "confirm":
                     self.waiting[key] = (ctx, action)
                     args = json.dumps(action.params, ensure_ascii=False, sort_keys=True)
@@ -111,15 +114,18 @@ class Broker:
         # Called from the scheduler, never from a prompt. Re-read grants at fire time.
         rules = self.gate.load() or {}
         row = rules.get("jobs", {}).get(name)
-        if not row or not row.get("owner") or not row.get("enabled"):
+        if not row or not row.get("owner") or row.get("enabled") is not True:
             return actions.Receipt("denied")
         action = actions.parse(row)
         owner = row["owner"]
         when = datetime.fromtimestamp(at, ZoneInfo(row.get("zone", "Asia/Shanghai")))
-        if when.strftime("%H:%M") != row["at"] or actions.job_digest(name,row) not in rules.get("schedule_grants", {}).get(owner, []):
+        grant = actions.job_digest(name, row)
+        if when.strftime("%H:%M") != row["at"]:
             return actions.Receipt("denied")
         slot = name + ":" + when.strftime("%Y-%m-%d-%H%M")
-        ctx = actions.Context("cron", slot, at + 60 - when.second, owner)
+        ctx = actions.Context(
+            "cron", slot, int(at) + 60 - when.second, owner, job=name, grant=grant
+        )
         if self.gate.decision(ctx, action) != "allowed":
             return actions.Receipt("denied")
         with closing(sqlite3.connect(db)) as conn, conn:
@@ -139,7 +145,8 @@ class Broker:
     async def run(self, path):
         while True:
             rules = self.gate.load() or {}
-            for name in rules.get("jobs", {}) or {}:
+            jobs = rules.get("jobs")
+            for name in jobs if isinstance(jobs, dict) else ():
                 try:
                     await asyncio.to_thread(self.run_job, name, time.time(), path)
                 except Exception:

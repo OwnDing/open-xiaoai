@@ -179,9 +179,15 @@ class LLMBridge:
         def worker() -> None:
             gen = None
             try:
-                gen = self.provider.response(session_id, dialogue)
+                def cancelled():
+                    return stop_thread.is_set() or abort_event.is_set()
+
+                if cancelled():
+                    return
+                options = {"cancelled": cancelled} if getattr(self.provider, "supports_cancellation", False) else {}
+                gen = self.provider.response(session_id, dialogue, **options)
                 for chunk in gen:
-                    if stop_thread.is_set():
+                    if cancelled():
                         break
                     if isinstance(chunk, str) and chunk:
                         _emit(("chunk", chunk))

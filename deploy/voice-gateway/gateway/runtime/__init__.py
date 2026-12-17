@@ -238,7 +238,9 @@ class Runtime:
             if self.sessions.get(key) is session and session.timer is timer:
                 await self._end(key, "expired")
 
-    async def dispatch(self, turn: Turn, *, claimed=None, reset=None, expected=False):
+    async def dispatch(
+        self, turn: Turn, *, claimed=None, reset=None, expected=False, only=None
+    ):
         """Only None permits household fallback. Claim before the first plugin await."""
         owner = (
             expected if isinstance(expected, Session) else self.sessions.get(turn.key)
@@ -246,6 +248,7 @@ class Runtime:
         async with self._lock(turn.key):
             token = (turn.key, turn.id)
             identity = (
+                only,
                 turn.member,
                 turn.device,
                 hashlib.sha256(turn.text.encode()).digest(),
@@ -265,7 +268,11 @@ class Runtime:
             if not session and expected:
                 return Reply("会话已重置，请重新开始。")
             hits = [] if session else list(self.candidates(turn.text))
-            reply = await self._route(turn, claimed, reset, session, hits)
+            if only and any(
+                e.spec.id != only for e in ([session.entry] if session else hits)
+            ):
+                return Reply("当前凭据无权访问该应用。", denied=True)
+            reply = await self._route(turn, claimed, reset, session, hits, only)
             if reply is not None and turn.source == "qq":
                 entry = (
                     session.entry if session else hits[0] if len(hits) == 1 else None
@@ -275,7 +282,7 @@ class Runtime:
                     self.recent.popitem(last=False)
             return reply
 
-    async def _route(self, turn, claimed, reset, session, hits):
+    async def _route(self, turn, claimed, reset, session, hits, only):
         key = turn.key
         if not session:
             if not hits:
@@ -284,7 +291,7 @@ class Runtime:
                     turn.text,
                 ) and re.search("开|关|播放|执行|回来了|启动|切换|解锁", turn.text):
                     return Reply("这是在举例吗？需要操作时请单独说指令。")
-                if self.query:
+                if self.query and not only:
                     try:
                         async with asyncio.timeout_at(turn.deadline):
                             return await self.query(turn)

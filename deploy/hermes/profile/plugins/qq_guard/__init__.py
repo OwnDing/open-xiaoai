@@ -174,7 +174,7 @@ def handles(event):
 class Guard:
     def __init__(self):
         self._provider = None
-        self._failed_at = 0.0
+        self._failed_at = float("-inf")
         self.history = History()
         self.locks = {}
         self.pending = {}
@@ -193,7 +193,7 @@ class Guard:
                 logger.info("[qq_guard] voice guard loaded for QQ chats")
             except Exception:
                 self._failed_at = time.monotonic()
-                logger.exception("[qq_guard] could not load the voice guard; QQ goes straight to Hermes")
+                logger.exception("[qq_guard] could not load the voice guard")
         return self._provider
 
     def answer(self, provider, chat_id, request):
@@ -202,14 +202,22 @@ class Guard:
         return reply.strip()
 
     def route(self, chat_id, text, message_id, active):
-        token = os.getenv("XIAOQI_TOKEN") or os.getenv("STUDY_TOKEN")
-        chats = os.getenv("XIAOQI_QQ_CHATS") or os.getenv("STUDY_QQ_CHATS", "")
-        if not token or str(chat_id) not in chats.split(","):
-            if text.startswith(("申请操作 ", "确认操作 ")):
-                return "当前私聊未绑定操作权限。", False
+        def listed(name):
+            return str(chat_id) in {v.strip() for v in os.getenv(name, "").split(",") if v.strip()}
+
+        modern = listed("XIAOQI_QQ_CHATS")
+        legacy = listed("STUDY_QQ_CHATS")
+        operation = text.startswith(("申请操作 ", "确认操作 "))
+        if not modern and operation:
+            return "当前私聊未绑定操作权限。", active
+        if not modern and not legacy:
             return ("应用已暂停，请重新发送。" if active else None), False
+        token = os.getenv("XIAOQI_TOKEN" if modern else "STUDY_TOKEN")
+        if not token:
+            return "应用凭据未配置，本次没有执行家庭指令。", True
+        path = "/runtime/qq" if modern else "/study/qq"
         req = urllib.request.Request(
-            "http://voice-gateway:8003/runtime/qq",
+            "http://voice-gateway:8003" + path,
             data=json.dumps({"chat": str(chat_id), "text": text, "id": message_id, "active": active}).encode(),
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
         )
@@ -218,11 +226,13 @@ class Guard:
                 result = json.load(response)
                 if result.get("status") == "claimed" and isinstance(result.get("reply"), str):
                     return result["reply"], bool(result.get("active"))
-                if not active and result.get("status") == "unclaimed" and result.get("reply") is None:
+                if not active and not operation and result.get("status") == "unclaimed" and result.get("reply") is None:
                     return None, False
         except Exception:
             pass
-        return "应用服务连接失败，为避免误操作，本次没有执行家庭指令。", True
+        if operation:
+            return "操作结果未知，请先核实，勿重复发送。", True
+        return "应用服务连接失败，没有执行额外家庭指令，请先核实处理结果。", True
 
     def journal(self, chat, mid, *, finish=None):
         # Persist only ids and routing flags. Reserve BEFORE dispatch, never replay an unknown result.
@@ -259,6 +269,10 @@ class Guard:
             mid = str(getattr(event, "message_id", "") or "")
             skip = {"action": "skip", "reason": "handled by qq_guard"}
             if not mid:
+                try:
+                    await adapter.send(chat_id, "缺少消息编号，无法安全处理，请重新发送。")
+                except Exception:
+                    logger.warning("[qq_guard] delivery failed")
                 return skip
             key = (chat_id, mid)
             try:
@@ -266,23 +280,28 @@ class Guard:
                 if active is None:
                     if key not in self.pending:
                         return skip
-                    reply = self.pending[key]
+                    deadline, reply = self.pending[key]
+                    if time.monotonic() >= deadline:
+                        self.pending.pop(key, None)
+                        return skip
                 else:
                     reply, active = await asyncio.to_thread(self.route, chat_id, request, mid, active)
                     if reply is None:
+                        await asyncio.to_thread(self.journal, chat_id, mid, finish=False)
                         provider = self.provider()
                         if provider is None:
-                            await asyncio.to_thread(self.journal, chat_id, mid, finish=False)
-                            return None
-                        reply = await asyncio.to_thread(self.answer, provider, chat_id, request) or EMPTY_REPLY
-                        self.history.add(chat_id, request, reply)
-                    await asyncio.to_thread(self.journal, chat_id, mid, finish=active)
+                            reply = "家庭服务暂时不可用。"
+                        else:
+                            reply = await asyncio.to_thread(self.answer, provider, chat_id, request) or EMPTY_REPLY
+                            self.history.add(chat_id, request, reply)
+                    else:
+                        await asyncio.to_thread(self.journal, chat_id, mid, finish=active)
             except Exception:
                 logger.warning("[qq_guard] outcome unknown, suppressing replay")
                 reply = "本次处理结果未知，请先核实。"
             if len(self.pending) >= 128:
                 self.pending.pop(next(iter(self.pending)))
-            self.pending[key] = reply
+            self.pending.setdefault(key, (time.monotonic() + 60, reply))
             try:
                 result = await adapter.send(chat_id, reply, reply_to=event.message_id)
                 if getattr(result, "success", True):

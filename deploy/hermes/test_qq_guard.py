@@ -143,6 +143,25 @@ class DispatchTest(unittest.TestCase):
             self.assertEqual(provider.dialogues, [])
             self.assertEqual(gw.adapter.sent, [])
 
+    def test_missing_token_and_mixed_migration_never_bypass_guard(self):
+        for settings in ({"XIAOQI_QQ_CHATS":"OPENID"},
+                         {"XIAOQI_QQ_CHATS":"OTHER","XIAOQI_TOKEN":"new",
+                          "STUDY_QQ_CHATS":"OPENID","STUDY_TOKEN":"old"}):
+            with tempfile.TemporaryDirectory() as d, patch.dict("os.environ",settings,clear=True), patch(
+                    "urllib.request.urlopen",side_effect=TimeoutError()):
+                provider, gw = Provider(), Gateway()
+                self.run_dispatch(guard(provider,d),event("开灯"),gw)
+                self.assertFalse(provider.dialogues)
+                self.assertTrue(gw.adapter.sent)
+
+    def test_lost_confirmation_receipt_does_not_claim_no_execution(self):
+        with tempfile.TemporaryDirectory() as d, patch.dict("os.environ",
+                {"XIAOQI_QQ_CHATS":"OPENID","XIAOQI_TOKEN":"token"}), patch(
+                "urllib.request.urlopen",side_effect=TimeoutError()):
+            gw=Gateway()
+            self.run_dispatch(guard(Provider(),d),event("确认操作 demo"),gw)
+            self.assertIn("未知",gw.adapter.sent[0][1])
+
     def test_provider_failure_does_not_replay(self):
         with tempfile.TemporaryDirectory() as d:
             gw = Gateway()

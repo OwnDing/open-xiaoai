@@ -108,7 +108,7 @@ class Authorization(unittest.IsolatedAsyncioTestCase):
         job.update(at="08:16", enabled=True)
         db = self.tmp + "/job.db"
         self.assertEqual(self.broker.run_job("night", self.clock, db).status, "denied")
-        self.rules["schedule_grants"]["parent"] = [a.job_digest("night",job)]
+        self.rules["schedule_grants"]["parent"] = [a.job_digest("night", job)]
         self.assertEqual(
             self.broker.run_job("night", self.clock, db).status, "accepted"
         )
@@ -159,3 +159,55 @@ class Authorization(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 a.gate.decision(a.now_context("provider"), self.public), "denied"
             )
+
+    async def test_private_application_cannot_dispatch_on_policy_change(self):
+        # First read names the template. A later read may make this same action public.
+        promoted = {"public": self.rules["private"]["parent"]}
+        self.gate.load = Mock(side_effect=[self.rules, self.rules, promoted])
+        await self.broker.query(Turn("qq:p", "申请操作 调温", "qq", member="parent"))
+        self.assertFalse(self.sent)
+
+    async def test_cron_revocation_during_reservation(self):
+        job = self.rules["jobs"]["night"]
+        job.update(at="08:16", enabled=True)
+        self.rules["schedule_grants"]["parent"] = [a.job_digest("night", job)]
+        self.gate.load = Mock(
+            side_effect=[self.rules, self.rules, dict(self.rules, schedule_grants={})]
+        )
+        self.assertEqual(
+            self.broker.run_job("night", self.clock, self.tmp + "/db").status, "denied"
+        )
+        self.assertFalse(self.sent)
+
+    async def test_invalid_grants_and_dynamic_targets(self):
+        self.rules["media"]["tv"] = "/media/other"
+        self.assertEqual(
+            self.gate.decision(self.ctx, a.Action("tv", "/media", {})), "denied"
+        )
+        for kind, target, params in [
+            ("ha.script.turn_on", "script.unaudited", {}),
+            ("ha.light.turn_on", "light.demo", {"area_id": "kitchen"}),
+            ("ha.homeassistant.turn_off", "all", {}),
+        ]:
+            row = dict(kind=kind, target=target, params=params)
+            self.rules["public"].append(row)
+            self.assertEqual(self.gate.decision(self.ctx, a.parse(row)), "denied")
+        job = self.rules["jobs"]["night"]
+        job.update(at="08:16", enabled="false")
+        self.rules["schedule_grants"]["parent"] = [a.job_digest("night", job)]
+        self.assertEqual(
+            self.broker.run_job("night", self.clock, self.tmp + "/db").status, "denied"
+        )
+
+    async def test_adb_requires_exact_approved_command(self):
+        command = a.Action(
+            "ha.androidtv.adb_command",
+            "media_player.demo",
+            {"command": "input keyevent SLEEP"},
+        )
+        self.rules["public"].append(command._asdict())
+        self.assertEqual(self.gate.decision(self.ctx, command), "allowed")
+        self.assertEqual(
+            self.gate.decision(self.ctx, command._replace(params={"command": "other"})),
+            "denied",
+        )

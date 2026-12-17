@@ -45,6 +45,13 @@ class ProviderTests(unittest.TestCase):
         provider._events = fake_events
         return "".join(provider.response("s", [user(text)])), requests
 
+    def test_silent_write_never_retries(self):
+        for tool in ("ha_call_service", "mcp__home_rules__ha_call_service", "mcp__xiaoqi_music__music_control",
+                     "mcp__tv_control__tv_playback", "cronjob_manage"):
+            for command in ("打开客厅灯", "就这样"):
+                spoken, requests = self.run_turn(command, [("tool",tool)])
+                self.assertEqual((spoken,len(requests)), (hermes.UNKNOWN_WRITE,1))
+
     def test_plain_answer_is_unchanged(self):
         spoken, requests = self.run_turn(
             "为什么天空是蓝色的", [("text", "因为"), ("text", "阳光被散射。")]
@@ -462,8 +469,8 @@ class ProviderTests(unittest.TestCase):
              ("text", "我发现它把两条内容一样的规则都保存了，现在删掉重复的那一条。")],
             [("tool", hermes.RULE_DELETE_TOOL), ("text", "有一条重复的“厨房没人关灯”，要删掉吗？")],
         )
-        self.assertEqual(spoken, "有一条重复的“厨房没人关灯”，要删掉吗？")
-        self.assertIn(hermes.DELETE_CHECK_NOTE, requests[1])
+        # A new deletion proposal cannot safely replay a completed confirmation.
+        self.assertEqual((spoken, len(requests)), (hermes.UNKNOWN_WRITE, 1))
 
     def test_rule_counts_are_looked_up(self):
         # 2026-11-05 21:28: "现在有六条规则。" from the chat history; five were saved.
@@ -668,6 +675,12 @@ class ClaimTests(unittest.TestCase):
         spoken, requests = self.run_turn(
             "把电视关了",
             [("tool", "ha_call_service"), ("text", "电视关了。")],
+            [("tool", "mcp__tv_control__tv_power"), ("text", "电视关了。")],
+        )
+        # A wrong but already dispatched write must not be followed by a second IR toggle.
+        self.assertEqual((spoken, len(requests)), (hermes.UNKNOWN_WRITE, 1))
+        spoken, requests = self.run_turn(
+            "把电视关了", [("text", "电视关了。")],
             [("tool", "mcp__tv_control__tv_power"), ("text", "电视关了。")],
         )
         self.assertEqual(spoken, "电视关了。")
@@ -946,6 +959,24 @@ class SceneShortcutTests(unittest.TestCase):
         list(provider.response("s",[user("我回来了，开灯用英文怎么说")]))
         self.assertEqual((provider.scenes.ran,provider.requests),([],[]))
 
+    def test_abort_during_lookup_cancels_dispatch(self):
+        import threading
+        cancelled = threading.Event()
+        provider = self.provider()
+        lookup = provider.scenes.match
+        def match(request):
+            cancelled.set()
+            return lookup(request)
+        provider.scenes.match = match
+        list(provider.response("s", [user("我回来了")], cancelled=cancelled.is_set))
+        self.assertEqual((provider.scenes.ran, provider.requests), ([], []))
+
+    def test_failed_scene_never_submits_tail(self):
+        provider = self.provider([("text","ok")])
+        provider.scenes.run = lambda *_: ({"error":"timeout"},"未知")
+        list(provider.response("s",[user("我回来了，打开灯")]))
+        self.assertFalse(provider.requests)
+
     def test_the_phrase_runs_without_the_model(self):
         provider = self.provider()
         spoken = "".join(provider.response("s", [user("小琪，我回来了。")]))
@@ -1007,7 +1038,7 @@ class FakeBridge:
     def post(self, url, json=None, timeout=None):
         self.posts.append((url, json["text"]))
         if self.down:
-            raise OSError("connection refused")
+            raise ConnectionRefusedError("connection refused")
         data = self.replies.get(json["text"], {"handled": False, "say": "", "end": False})
         return types.SimpleNamespace(raise_for_status=lambda: None, json=lambda: data)
 
@@ -1042,6 +1073,14 @@ class MusicShortcutTests(unittest.TestCase):
         provider = self.provider(FakeBridge(), [("text", "放心，没问题。")])
         self.assertEqual("".join(provider.response("s", [user("放心吧")])), "放心，没问题。")
         self.assertEqual(len(provider.requests), 1)
+
+    def test_missing_music_receipt_cannot_replay_to_model(self):
+        for result in ({}, {"handled":None}, {"handled":"false"}):
+            bridge = FakeBridge({"放首歌":result})
+            provider = self.provider(bridge,[("text","ok")])
+            spoken = "".join(provider.response("s",[user("放首歌")]))
+            self.assertFalse(provider.requests)
+            self.assertIn("未知", spoken)
 
     def test_a_bridge_that_is_down_is_skipped(self):
         provider = self.provider(FakeBridge(down=True), [("text", "我现在放不了。")])

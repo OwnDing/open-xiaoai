@@ -11,9 +11,12 @@ import uuid
 from collections import OrderedDict
 from contextvars import ContextVar
 
-current = ContextVar("action_context", default=None)
 from pathlib import Path
 from typing import NamedTuple
+
+
+current = ContextVar("action_context", default=None)
+cancelled = ContextVar("action_cancelled", default=lambda: False)
 
 
 class Context(NamedTuple):
@@ -22,6 +25,8 @@ class Context(NamedTuple):
     expires: float
     actor: str = ""
     app: str = "home"
+    job: str = ""
+    grant: str = ""
 
 
 class Action(NamedTuple):
@@ -50,8 +55,10 @@ def parse(row):
     return Action(row["kind"], row["target"], row.get("params", {}))
 
 
-def job_digest(name,job):
-    return fingerprint([name,job["owner"],job["at"],job.get("zone","Asia/Shanghai"),parse(job)])
+def job_digest(name, job):
+    return fingerprint(
+        [name, job["owner"], job["at"], job.get("zone", "Asia/Shanghai"), parse(job)]
+    )
 
 
 def now_context(source):
@@ -71,6 +78,30 @@ def policy():
     return {}
 
 
+def eligible(action):
+    if not isinstance(action.params, dict) or not isinstance(action.target, str):
+        return False
+    if not action.kind.startswith("ha."):
+        return True
+    match = re.fullmatch(r"ha\.([a-z0-9_]+)\.[a-z0-9_]+", action.kind)
+    return bool(
+        match
+        and match[1]
+        not in {"script", "automation", "scene", "shell_command", "homeassistant"}
+        and re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", action.target)
+        and (
+            match[1] == action.target.partition(".")[0]
+            or (
+                action.kind == "ha.androidtv.adb_command"
+                and action.target.startswith("media_player.")
+            )
+        )
+        and not {"entity_id", "area_id", "device_id", "floor_id", "label_id", "target"}
+        & action.params.keys()
+        and not re.search(r"{[{%#]", json.dumps(action.params))
+    )
+
+
 def public(action, rules):
     if action.kind.startswith(
         ("ha.lock.", "ha.alarm_control_panel.", "ha.valve.", "ha.water_heater.")
@@ -85,10 +116,10 @@ def public(action, rules):
         return False
     if rules is None:
         return True
-    if action.kind in {"music", "tv"} and action.target in rules.get("media", {}).get(
-        action.kind, []
-    ):
-        return True
+    if action.kind in {"music", "tv"}:
+        paths = rules.get("media", {}).get(action.kind, [])
+        if isinstance(paths, list) and action.target in paths:
+            return True
     return any(
         fingerprint(action) == fingerprint(parse(row))
         for row in rules.get("public", [])
@@ -122,6 +153,22 @@ class Gate:
             return "denied"
         try:
             rules = self.load()
+            if rules is not None and not eligible(action):
+                return "denied"
+            if ctx.source == "cron":
+                job = (rules or {}).get("jobs", {}).get(ctx.job, {})
+                grants = (rules or {}).get("schedule_grants", {}).get(ctx.actor, [])
+                if (
+                    not ctx.actor
+                    or not ctx.job
+                    or job.get("enabled") is not True
+                    or job["owner"] != ctx.actor
+                    or job_digest(ctx.job, job) != ctx.grant
+                    or not isinstance(grants, list)
+                    or ctx.grant not in grants
+                    or fingerprint(parse(job)) != fingerprint(action)
+                ):
+                    return "denied"
             if public(action, rules):
                 return "allowed"
             if rules and ctx.source == "qq" and ctx.actor:
@@ -131,6 +178,21 @@ class Gate:
         except (TypeError, KeyError, AttributeError, ValueError, OSError):
             pass
         return "denied"
+
+    def challenge(self, ctx, action):
+        # A request for a challenge has no actuator, even if policy changes.
+        with self.lock:
+            if self.decision(ctx, action) != "confirm":
+                return Receipt("denied")
+            return self._issue(ctx, fingerprint(action))
+
+    def _issue(self, ctx, digest):
+        self.pending = {
+            k: v for k, v in self.pending.items() if v[0].expires > self.clock()
+        }
+        token = secrets.token_urlsafe(12)
+        self.pending[token] = (ctx, digest)
+        return Receipt("confirm", token)
 
     def execute(self, ctx, action, send, proof=None):
         # Bind the canonical copy that actually gets dispatched, even if a caller mutates its dict.
@@ -143,7 +205,7 @@ class Gate:
         key = (ctx.source, ctx.actor, ctx.app, ctx.request)
         with self.lock:
             decision = self.decision(ctx, action)
-            if decision == "denied":
+            if decision == "denied" or cancelled.get()():
                 return Receipt("denied")
             if key in self.receipts:
                 saved, result = self.receipts[key]
@@ -151,13 +213,8 @@ class Gate:
             if proof is not None and decision != "confirm":
                 return Receipt("denied")
             if decision == "confirm":
-                self.pending = {
-                    k: v for k, v in self.pending.items() if v[0].expires > self.clock()
-                }
-                if not proof:
-                    token = secrets.token_urlsafe(12)
-                    self.pending[token] = (ctx, digest)
-                    return Receipt("confirm", token)
+                if proof is None:
+                    return self._issue(ctx, digest)
                 if self.pending.get(proof) != (ctx, digest):
                     return Receipt("denied")
                 del self.pending[proof]
@@ -216,7 +273,8 @@ def inspect_scene(ha, entity, stack=()):
         if (
             set(target) - {"entity_id"}
             or target.keys() & data.keys()
-            or "{{" in json.dumps(step)
+            or {"area_id", "device_id", "floor_id", "label_id", "target"} & data.keys()
+            or re.search(r"{[{%#]", json.dumps(step))
         ):
             raise PermissionError("目标不明确")
         obj = target.get("entity_id", data.pop("entity_id", ""))
@@ -229,6 +287,8 @@ def inspect_scene(ha, entity, stack=()):
                 )
             )
         else:
+            if not obj:
+                raise PermissionError("目标为空")
             for item in obj if isinstance(obj, list) else [obj]:
                 if not item or op.split(".")[0] != item.split(".")[0]:
                     raise PermissionError("目标不明确")
@@ -258,12 +318,16 @@ def check_ha(ha, method, path, body):
 
 def perform(action, transport, source="mcp"):
     """Execute at a synchronous I/O boundary, retaining exceptions for legacy error handling."""
+    if cancelled.get()():
+        raise InterruptedError("请求已打断")
     if action is None:
         return transport()
     failure = []
 
     def run(_):
         try:
+            if cancelled.get()():
+                raise InterruptedError("请求已打断")
             return transport()
         except Exception as exc:
             failure.append(exc)

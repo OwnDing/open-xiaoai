@@ -45,6 +45,10 @@ os.environ.update(XIAOQI_POLICY=str(Path("../policy.example.json").resolve()), H
 from home_rules import server
 with patch("urllib.request.urlopen") as io:
     assert server.ha_call_service("lock.demo","unlock")["status"]=="denied"
+    assert not server.home_rule_confirm()["ok"]
+    assert not server.home_rule_save("scene","demo",[])["ok"]
+    assert not server.home_rule_delete("demo")["ok"]
+    assert server.ha_get_state("light.de")["status"]=="denied"
     io.assert_not_called()
     io.return_value.__enter__.return_value.read.return_value=b"[]"
     assert server.ha_call_service("light.demo","turn_on")["status"]=="accepted"
