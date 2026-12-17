@@ -11,6 +11,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 from weakref import WeakValueDictionary
+from .identity import Household
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +78,7 @@ class Manifest:
     devices: tuple[str, ...] | None = None
     chats: tuple[str, ...] | None = None
     emits: tuple[str, ...] = ()
+    speaker_hint: bool = False
 
 
 class Activity(Protocol):
@@ -114,6 +116,16 @@ class Runtime:
         self.locks = WeakValueDictionary()
         self.recent = OrderedDict()
         self.emit = None
+        self.household = Household()
+        self.query = None
+
+    def wants_speaker(self,key,text):
+        if key in self.sessions:
+            return False
+        try:
+            return any(e.spec.speaker_hint and e.app for e in self.candidates(text))
+        except Exception:
+            return False
 
     def register(self, spec, factory, *, match=None, enabled=True, grants=()):
         starts = {plain(s) for s in spec.starts}
@@ -218,6 +230,8 @@ class Runtime:
                     r"假如|假设|比如说|练习说|翻译|[“「\"]", turn.text
                 ) and re.search("开|关|播放|执行|回来了|启动|切换|解锁", turn.text):
                     return Reply("这是在举例吗？需要操作时请单独说指令。")
+                if self.query:
+                    return await self.query(turn)
                 return None
             if len(hits) > 1:
                 return Reply("请明确要进入哪个应用。")

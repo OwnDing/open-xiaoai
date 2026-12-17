@@ -7,6 +7,8 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from contextvars import ContextVar
+
 
 import httpx
 
@@ -32,6 +34,7 @@ END = {
 }
 REPORT = {"学习报告", "英语学习报告", "学习总结", "英语周报"}
 TTL = 900
+allow_report = ContextVar("allow_report", default=True)
 
 
 def plain(text):
@@ -179,6 +182,11 @@ class Engine:
         self.tutor = tutor or Tutor.configured()
         self.sessions = {}
 
+    def report(self, person, days=1):
+        if not allow_report.get():
+            return "请在已绑定的私聊查看报告。"
+        return self.store.report(person, days)
+
     def close(self):
         self.store.db.close()
 
@@ -248,15 +256,11 @@ class Engine:
                     [*s.history, {"role": "user", "content": "结束对练，请总结。"}],
                 )
                 return Turn(
-                    "已退出学习。" + (summary or "") + self.store.report(person), False
+                    "已退出学习。" + (summary or "") + self.report(person), False
                 )
-            return Turn(
-                "已退出学习。" + (self.store.report(person) if s else ""), False
-            )
+            return Turn("已退出学习。" + (self.report(person) if s else ""), False)
         if cmd in REPORT:
-            return Turn(
-                self.store.report(person, 7 if cmd == "英语周报" else 1), bool(s)
-            )
+            return Turn(self.report(person, 7 if cmd == "英语周报" else 1), bool(s))
         if cmd.startswith("导入词表"):
             return Turn(
                 self.store.import_words(person, text.splitlines()[1:])
@@ -280,7 +284,7 @@ class Engine:
         s.last = now
         if child and s.turns >= 35:
             self.forget(key)
-            return Turn("今天先休息一下吧。" + self.store.report(person), False)
+            return Turn("今天先休息一下吧。" + self.report(person), False)
         if intent(text) and ("听力" in cmd or "单词" in cmd):
             s.mode = "drill"
             s.kind = "listening" if "听力" in cmd else "vocabulary"
@@ -305,8 +309,7 @@ class Engine:
             if not s.plan["queue"]:
                 self.forget(key)
                 return Turn(
-                    "今天的任务已完成。可以说开始口语对练。"
-                    + self.store.report(person),
+                    "今天的任务已完成。可以说开始口语对练。" + self.report(person),
                     False,
                 )
             self.question(s)
@@ -364,7 +367,7 @@ class Engine:
             return self.drill_prompt(s, feedback)
         self.forget(s.key)
         return Turn(
-            feedback + "三题练完了。" + self.store.report(s.person),
+            feedback + "三题练完了。" + self.report(s.person),
             False,
             completed=True,
         )
@@ -461,7 +464,7 @@ class Engine:
         if not s.plan["queue"]:
             self.forget(s.key)
             return Turn(
-                feedback + "本轮练完了。" + self.store.report(s.person),
+                feedback + "本轮练完了。" + self.report(s.person),
                 False,
                 completed=changed,
             )

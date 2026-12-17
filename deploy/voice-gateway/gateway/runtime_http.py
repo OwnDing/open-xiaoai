@@ -24,7 +24,12 @@ def routes(app, runtime, token, chats):
         if not chat or chat not in chats or not text or len(text) > 4096:
             raise web.HTTPForbidden()
         turn = Turn(
-            "qq:" + chat, text, "qq", chat, str(data.get("id") or uuid.uuid4().hex)
+            "qq:" + chat,
+            text,
+            "qq",
+            chat,
+            str(data.get("id") or uuid.uuid4().hex),
+            member=runtime.household.by_chat.get(chat, ""),
         )
         result = await runtime.dispatch(turn, expected=bool(data.get("active")))
         if result is None:

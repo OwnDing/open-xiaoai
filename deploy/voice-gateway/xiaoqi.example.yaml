@@ -1,0 +1,17 @@
+# Merge the xiaoqi section into the existing gateway YAML. No requests until enabled.
+xiaoqi:
+  members:
+    parent: {qq: ["demo-private"], voiceprints: ["vp-demo"], devices: [desk], study: 成人}
+    child: {guardians: [parent], study: 学生}
+  sources:
+    - {name: room, type: ha, enabled: false, url: "http://127.0.0.1:18080/api/states/sensor.demo", token_env: XIAOQI_READ_TOKEN, entity: sensor.demo, scope: room/desk, kind: sensor.temperature, fields: {temperature: state, unit: attributes.unit_of_measurement}, interval: 30}
+    - {name: rain, type: weather, enabled: false, url: "http://127.0.0.1:18080/weather", scope: area/demo, kind: weather.rain, fields: {rain: rain}, interval: 120, ttl: 600}
+    - {name: commute, type: traffic, enabled: false, url: "http://127.0.0.1:18080/traffic", scope: member/parent/work, kind: traffic.time, fields: {minutes: duration}, interval: 60, ttl: 300, window: ["06:30","08:30"]}
+    - {name: local, type: bulletin, enabled: false, url: "http://127.0.0.1:18080/news", scope: area/demo, kind: news.local, fields: {title: title}, interval: 300, ttl: 1800}
+    - {name: air, type: json, enabled: false, url: "http://127.0.0.1:18080/air", scope: area/demo, kind: air.quality, fields: {aqi: aqi}}
+    - {name: alerts, type: bulletin, enabled: false, url: "http://127.0.0.1:18080/alerts", scope: area/demo, kind: weather.warning, fields: {level: level}}
+    - {name: presence, type: json, enabled: false, url: "http://127.0.0.1:18080/vision", scope: room/desk, kind: vision.presence, fields: {occupied: occupied}}
+    - {name: player, type: json, enabled: false, url: "http://127.0.0.1:18080/player", scope: room/desk, kind: device.playing, fields: {busy: busy}}
+  questions:
+    - {ask: 书房温度多少, label: 书房温度, field: temperature, unit: 度, kind: sensor.temperature, scope: room/desk, devices: [desk]}
+    - {ask: 上班路上堵吗, label: 预计通勤, field: minutes, unit: 分钟, kind: traffic.time, scope: member/parent/work, members: [parent]}

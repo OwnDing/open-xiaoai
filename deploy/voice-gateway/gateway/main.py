@@ -25,6 +25,8 @@ from .llm import LLMBridge
 from .session import DeviceSession, SessionRegistry
 from .study.service import Service
 from .voiceprint import VoiceprintClient
+from .perception.http import configured
+from .runtime.identity import Household
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -79,6 +81,15 @@ class VoiceGatewayApp:
             log.warning("English unavailable (%s)", type(exc).__name__)
             self.study = None
         self.runtime = build(self.study)
+        settings = config.raw.get("xiaoqi") or {}
+        try:
+            self.runtime.household = Household(settings.get("members"))
+        except (ValueError,AttributeError,TypeError):
+            log.warning("Invalid member bindings, using anonymous context")
+        if self.study and settings.get("members"):
+            self.study.household = self.runtime.household
+        self.hub = configured(settings)
+        self.runtime.query = self.hub.query
 
     async def handle_ws(self, ws: Any, _path: str = "") -> None:
         device_id = _header(ws, "Device-Id")
@@ -99,6 +110,8 @@ class VoiceGatewayApp:
 
     def build_http_app(self) -> web.Application:
         app = web.Application()
+        app.on_startup.append(self.hub.start)
+        app.on_cleanup.append(self.hub.close)
         app.router.add_get("/health", self._http_health)
         app.router.add_get("/status", self._http_status)
         app.router.add_post("/announce", self._http_announce)
@@ -166,6 +179,7 @@ class VoiceGatewayApp:
         return web.json_response({"delivered": delivered, "busy": busy})
 
     async def close(self) -> None:
+        await self.hub.close()
         await self.runtime.close()
         if self.study:
             await self.study.close()

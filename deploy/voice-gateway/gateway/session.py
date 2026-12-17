@@ -305,10 +305,11 @@ class DeviceSession:
 
         # Run ASR and optional voiceprint identification in parallel so
         # voiceprint adds zero latency when faster than ASR.
+        turn_id = uuid.uuid4().hex
         asr_task = asyncio.create_task(self.asr.transcribe_pcm16(pcm, UPLINK_RATE))
         vp_task = (
             asyncio.create_task(
-                self.voiceprint.identify(pcm16_to_wav(pcm, UPLINK_RATE), self.session_id, self.device_id)
+                self.voiceprint.identify(pcm16_to_wav(pcm, UPLINK_RATE), self.session_id, self.device_id, turn_id)
             )
             if self.voiceprint.enabled
             else None
@@ -316,13 +317,14 @@ class DeviceSession:
         speaker = ""
         try:
             text, asr_s = await asr_task
-            if vp_task is not None:
-                speaker = await vp_task or ""
-        except asyncio.CancelledError:
-            asr_task.cancel()
-            if vp_task is not None:
+            if vp_task and self.runtime.wants_speaker(self.session_id,text):
+                done,_ = await asyncio.wait({vp_task},timeout=.12)
+                if done and not vp_task.cancelled() and not vp_task.exception():
+                    speaker = self.runtime.household.hint(vp_task.result(),turn_id,self.device_id)
+        finally:
+            if vp_task:
                 vp_task.cancel()
-            raise
+                vp_task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
 
         if abort.is_set():
             return
@@ -331,13 +333,13 @@ class DeviceSession:
             log.info("ASR empty device=%s frames=%d %.2fs", self.device_id, len(frames), asr_s)
             return
         log.info("ASR device=%s %.2fs (total %.2fs)", self.device_id, asr_s, time.perf_counter() - t0)
-        await self._run_text_turn(text, speaker)
+        await self._run_text_turn(text, speaker, turn_id)
 
-    async def _run_text_turn(self, text: str, speaker="") -> None:
+    async def _run_text_turn(self, text: str, speaker="", turn_id=None) -> None:
         abort = self._turn_abort
         started = time.perf_counter()
         self.turns += 1
-        turn = Turn(self.session_id, text, device=self.device_id, speaker=speaker,
+        turn = Turn(self.session_id, text, device=self.device_id, speaker=speaker,id=turn_id or uuid.uuid4().hex,
                     outputs=("text","audio") if self.profile.server_audio else ("text",))
         marked = False
 

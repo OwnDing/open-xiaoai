@@ -11,11 +11,12 @@ from pathlib import Path
 import httpx
 from aiohttp import web
 
-from .engine import END, TTL, Engine, Turn, intent, plain
+from .engine import allow_report, END, TTL, Engine, Turn, intent, plain
 
 
 class Service:
     def __init__(self, path, profiles, token="", board_token=""):
+        self.household = None
         self.engine = Engine(path)
         self.profiles = profiles
         self.token = token
@@ -109,9 +110,15 @@ class Service:
             self.forget(key)
         self.bindings[key] = person
         ongoing = key in self.engine.sessions
-        result = await self.engine.handle(
-            key, text, person, self.profiles[person].get("child", False)
+        token = allow_report.set(
+            self.household is None or self.profiles[person].get("share_home") is True
         )
+        try:
+            result = await self.engine.handle(
+                key, text, person, self.profiles[person].get("child", False)
+            )
+        finally:
+            allow_report.reset(token)
         if result.active:
             if result.card:
                 self.cards[key] = (time.monotonic(), device, result.card)
@@ -159,6 +166,16 @@ class Service:
         people = [
             n for n, p in self.profiles.items() if chat and chat in p.get("qq", [])
         ]
+        if self.household:
+            viewer = self.household.by_chat.get(chat)
+            people = [
+                name
+                for name in people
+                if any(
+                    p.get("study") == name and self.household.can_report(viewer, mid)
+                    for mid, p in self.household.members.items()
+                )
+            ]
         if not people:
             raise PermissionError
         person = people[0]
