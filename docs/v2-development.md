@@ -112,3 +112,11 @@ git merge-base --is-ancestor 9ee4d4c HEAD
 - 本地 `bash scripts/verify-v2.sh` 510 项通过，6 项在线测试跳过。mini PC 断网容器中运行 test_spoken_requests 和 test_gateway 共 29 项通过。切换前确认空闲，仅更新 voice-gateway，保留上版容器、原配置和学习数据库。小爱重连、两插件启用、SQLite quick_check 和 Hermes 健康检查通过。测试部署沿用原生小爱语音和兼容权限，不启用新的外部教学服务。
 - 上次 Docker 重启 Hermes 时会自动向默认会话发送停机通知。当前镜像的恢复通知依赖聊天发起的 /restart 标记。检查 QQ 应比对 gateway.log 中的 Ready、gateway_state.json 中的平台状态和连接收发情况。已观察到双向心跳，没有发送测试消息。
 - 待实际复测原生小爱英语发音、口语识别和 QQ 收发。进入练习后确认应用进入事件及无普通家庭对话回退，退出后再单独测试普通问答。不要仅凭健康接口判断端到端体验。
+
+## 2026-12-18 · 英语双语播音与连续纠错
+
+- `23f92f6` 已在 mini PC 上替换 Voice Gateway，保留上一版容器。全局继续使用 `native_xiaomi`，仅英语应用使用 `STUDY_XIAOMI_AUDIO=1`、`en-US-JennyNeural` 和 `zh-CN-XiaoxiaoNeural`。原有设备绑定、课程及数据库保留。未重启 Hermes、QQ 或小爱桥接。
+- 语音答题在目标词范围内接受同音转写，文字练习仍保留拼写检查。连续未匹配时先重试、再降速示范、第三次跳过。每日题目保留复习安排。使用时见 [英语陪练](../deploy/voice-gateway/STUDY.md)。
+- 同时预连两路 Edge，分段并行合成，按序发送 Opus。更改语速复用已有连接。首段等待上限 2.8 秒，未开始播音时可回退至小爱原音。首轮没有预连或遇到公网抖动时会较慢。
+- 本地 `bash scripts/verify-v2.sh` 521 项通过，6 项在线测试跳过。mini PC 断网容器另复测 51 项通过。连真实 Edge 的临时容器以测试文本、内存数据库、模拟音箱及假家庭 Provider 实测，模拟说话 1.6 秒并预连后，五轮文本进入网关至第一包 Opus 分别为 484、332、296、391、244 毫秒。音频包可解码，最大包间隔 64 毫秒。结束练习后口算与普通问答恢复原声。此数据不含真人语音识别、硬件播放或声学延迟。
+- 切换后网关健康，小爱已重连，两份 SQLite 快检通过。待用户复测音色、短单词清晰度、跟读、打断及切出后的原声。看日志时核对 `activity entered`、`activity first Opus` 和 `Activity output failed`，不采集录音和原始练习内容。
