@@ -1,11 +1,12 @@
-> **v2 开发分支** · [离线体验与插件教程](docs/v2-plugins.md) · [授权边界](docs/v2-actions.md) · [验证和接续开发](docs/v2-development.md)。以下家庭运行经验来自稳定版，v2 尚未部署。
-
-> [!NOTE]
-> **维护状态：活跃更新中。** 本项目最初 Fork 自 [idootop/open-xiaoai](https://github.com/idootop/open-xiaoai)（原项目已归档），现已从小爱音箱改造项目演进为一套**开源、本地优先的家庭 AI 智能管家系统**。每天在真实家庭中运行：客厅的小爱音箱、书房的蓝牙音箱、两路海康摄像头、客厅 TCL 电视、16 台跨品牌家电与手机 QQ 均接入同一套家庭大脑（内置轻量语音网关 + Hermes Agent + Home Assistant）。
-
 # Open-XiaoAI · 小七 — 开源家庭 AI 智能管家
 
-**开源、本地优先的家庭 AI 智能管家：任意带麦克风的音箱就能接入，统一接管跨品牌家电、安卓电视与摄像头，能记住习惯、用说话学规矩，在家主动开口、出门 QQ 随时联系。**
+**小七 v2** 把语音终端、家庭设备和可安装的应用接到同一套运行时。你可以在书房练英语，让客厅照常放歌，再从已配对的 QQ 私聊查看获准分享的学习报告。
+
+[架构图](#v2-架构) · [离线体验](#先在本机体验-v2) · [写一个插件](docs/v2-plugins.md) · [升级与回退](docs/v2-validation.md) · [授权边界](docs/v2-actions.md)
+
+> 当前分支为 `v2`，稳定版保留在 `main` 和 `v1`。下文的家庭运行经验主要来自稳定版。v2 的应用、感知源和订阅按配置启用，实际验证范围见[验收记录](docs/v2-validation.md)。
+>
+> 本项目最初 fork 自 [idootop/open-xiaoai](https://github.com/idootop/open-xiaoai)，现由本仓库持续维护。
 
 ![](./docs/images/cover.jpg)
 
@@ -15,17 +16,16 @@
 
 **真正的家庭智能不应被单个硬件或厂商生态所束缚，而应像生命体般在日常交互中进化。**
 
-现在，用家里一台常开的普通电脑 / mini PC 作为大脑，串联内置轻量语音网关（[`voice-gateway`](deploy/voice-gateway/README.md)）、[Hermes Agent](https://github.com/NousResearch/hermes-agent)、[Home Assistant](https://www.home-assistant.io/) 与本地视觉模型，再把家里已有的硬件接成感官和手脚。住在你家里的 AI 管家“小七”：
+现在，用家里一台常开的普通电脑 / mini PC 作为大脑，串联内置 [Voice Gateway](deploy/voice-gateway/README.md) 和 Xiaoqi Runtime、[Hermes Agent](https://github.com/NousResearch/hermes-agent)、[Home Assistant](https://www.home-assistant.io/) 与本地视觉模型，再把家里已有的硬件接成感官和手脚。住在你家里的 AI 管家“小七”：
 
-- **不挑语音硬件**：不只支持小爱音箱，任意带麦克风的蓝牙音箱、USB 麦克风 + 音箱（免刷机）、兼容小智协议的 ESP32 语音硬件都能接入；唤醒和语音识别全部在家里本地 ONNX 完成，声音不出家门。
+- **不挑语音硬件**：不只支持小爱音箱，任意带麦克风的蓝牙音箱、USB 麦克风 + 音箱（免刷机）、兼容小智协议的 ESP32 语音硬件都能接入；支持本地唤醒和 ONNX 语音识别。可选声纹服务会收到语音，在线合成和教学模型会收到相关文本。
 - **会聊天、记得住**：什么都能问，唤醒一次就能一直聊下去；她说话时喊一声“你好小七”就停下听你的（小爱音箱），说“拜拜”马上结束；能联网查证，也能把你的习惯写进长期记忆。
 - **管全屋、会查账**：通过 Home Assistant 统一控制米家、海尔智家等跨品牌设备；说一句话真的执行，没执行成功不会乱答；还能查历史账本，“鱼缸灯今天亮了多久”“书房灯是谁关的”一问便知。
 - **会安排、能学会**：“两个小时后关鱼缸灯”，到点自己执行；“以后我说‘我回来了’，就开客厅灯”，教一次就记住；“洗衣机洗完了提醒我”，它自己去盯，并带安全风险边界。
 - **会放歌、会管电视**：电脑里的本地曲库直接离线放歌，不联网、不用会员；客厅安卓电视也能深度接管，找片、选集、快进、调音量、读屏点击一句话搞定。
 - **会看家**：普通 RTSP 摄像头接入 Home Assistant，CPU 跑一个 3.6 MB 的轻量人物检测模型，不用显卡；拍到人自动记录与 1080p 抓拍、网页回看、触发家庭联动。
 - **在家会开口，出门 QQ 随时管**：家里有事通过音箱主动播报（遵守勿扰时段，漏水等安全报警例外）；人不在家也能发 QQ 私聊小七查状态、控设备，漏水、低电量、摄像头断流、连廊有人抓拍自动推到 QQ。
-
-**不用打开 App，不用写自动化，也没有预设的场景。** 每家的规矩不一样，全部由你用对话教会它。
+- **能陪练**：英语应用提供课程、跟读、词表和复习进度。数学口算每轮三题，可以要提示、暂停和继续。
 
 ## 多种交互入口：不挑音箱，出门也能用
 
@@ -44,6 +44,8 @@
 
 | 你这样说 / 发消息 | 小七会 |
 | --- | --- |
+| “开始英语学习” → “提示” → “退出学习” | 进入独占练习并按档案保存进度。单句翻译和自由对练需要独立的无工具教学模型 |
+| “开始口算” → “提示” → “暂停口算” → “继续口算” | 恢复上次的题目，完成三题后报告独立答对的题数 |
 | “黑洞是怎么形成的？”“周末带孩子去哪玩好？” | 常识、知识、闲聊直接回答，一般一两句话说清；你说“详细讲讲”再展开 |
 | “今年国庆放几天？”“明天杭州下雨吗？” | 这类会变的信息先联网查证再回答，查不到就说不确定，不凭印象猜 |
 | 回答完直接接着问“那后天呢？” | 不用再喊唤醒词：唤醒一次就能一直聊，记得前面聊过的内容 |
@@ -205,37 +207,51 @@
 小七：开始播放《狂飙》第二集了。
 ```
 
-## 它是怎么工作的
+## v2 架构
 
-```text
-【交互入口】                                     【家庭 AI 大脑（常开小主机）】
-书房等房间：蓝牙 / USB 音箱 ⇄ 电脑语音终端 ─────┐
-客厅：小爱音箱 ⇄ Open-XiaoAI 桥接（含本地放歌）─┼⇄ 语音网关 ⇄ Hermes Agent ⇄ DeepSeek
-其他房间：ESP32 语音硬件 ───────────────────────┘  ONNX 识别·合成  │
-手机 / 外出：QQ 私聊 ⇄ qq_guard（同款工具护栏）────────────────────┤
-                                                                   ├─ 长期记忆 / Skills / 联网搜索 / 定时任务
-                                                                   ├─ MCP home_rules（语音教场景与联动）
-                                                                   ├─ MCP home_history（设备历史统计）
-                                                                   ├─ MCP tv_control ── 电视助手 ── 客厅 TCL 安卓电视
-                                                                   └─ Home Assistant ── 米家、海尔智家等跨品牌设备
-                                                                       ├─ 设备控制、状态查询、场景与联动
-                                                                       ├─ 主动语音播报 → 客厅小爱 / 网关 /announce
-                                                                       └─ 异常告警 webhook → QQ 私聊
+Xiaoqi Runtime 与 Voice Gateway 运行在同一个 Python 进程里。每轮输入只交给一个处理者。Hermes 负责家庭对话和工具调用，Home Assistant 负责设备状态、场景与自动化。已有的语音识别、声纹、摄像头和媒体服务可以独立部署。
 
-【本地视觉看家】
-客厅、连廊摄像头 ──RTSP──┬─ Home Assistant：Generic Camera，看实时画面
-                         └─ person-watch：子码流 → 画面变动检测 → 人物检测小模型（CPU）
-                              ├─ 1080p 抓拍 + 事件记录 → 网页（保留 30 天）
-                              ├─ “有人”传感器与心跳 → Home Assistant
-                              └─ 重点区域有人 → QQ 私聊推抓拍图
+```mermaid
+flowchart TB
+    Voice["小爱桥接 · PC 语音终端 · ESP32"] <-->|WebSocket| GW
+    QQ["已配对的 QQ 私聊"] <--> Guard["qq_guard"]
+    Guard <-->|已绑定的文字会话| RT
+    subgraph Host["Voice Gateway 进程"]
+        GW["语音识别 · 流式合成 · 打断"] <--> RT["Xiaoqi Runtime<br/>会话 · 身份 · 路由 · 插件生命周期"]
+        RT <-->|独占交互| Apps["Activity 插件<br/>英语学习 · 数学口算"]
+        RT <-->|按需查询| Hub["感知中心<br/>快照 · 缓存 · 订阅"]
+        Hub --> Rules["主动服务<br/>时效 · 去重 · 免打扰"]
+        Apps -->|结课事件| Rules
+        Rules --> Mock["模拟收件箱"]
+    end
+    RT -->|普通语音| Provider["家庭 Provider · 场景和音乐快捷路径"]
+    Guard -->|明确未接管| Provider
+    Provider --> Hermes["Hermes Agent · 记忆 · MCP"]
+    Provider --> Gate["动作授权与执行"]
+    Hermes -->|受控工具| Gate
+    RT -->|已绑定私聊确认| Gate
+    Gate --> HA["Home Assistant · 设备与自动化"]
+    Gate --> Media["音乐桥接 · 电视助手"]
+    HA -->|设备与传感器状态| Hub
+    Sources["天气 · 空气质量 · 预警 · 通勤 · 公告 · 人员感知"] --> Hub
+    VP["可选声纹服务"] -->|本轮选档提示| RT
 ```
 
-- **内置轻量语音网关（[`voice-gateway`](deploy/voice-gateway/README.md)）**负责“耳朵和嘴”：纯 Python + `sherpa-onnx` int8 SenseVoiceSmall 本地语音识别（无 PyTorch 依赖），PyAV 进程内流式解码 Edge 语音（断网自动回退离线 Sherpa），按设备独立配置音色、房间上下文和输出模式，并提供 `POST /announce` 主动播报接口。
-- **Hermes Agent** 负责“想和做”：理解意图、长期记忆、联网搜索、定时任务，并通过 MCP 调用家庭工具；语音和 QQ 入口都经过同一套工具调用防幻觉护栏与场景快捷路径。
-- **多种语音终端**：普通蓝牙 / USB 音箱运行独立的电脑语音终端（免刷机，可选流式 Edge 或离线 Sherpa 语音）；小爱音箱通过 Open-XiaoAI 桥接监听唤醒词、做子带回声消除实现中途打断，并支持本地曲库离线放歌。
-- **场景与历史查询**：由两个轻量 MCP 服务（`home_rules`、`home_history`）提供给 Hermes——前者做校验、风险分级并写入 Home Assistant，后者读取 HA 历史与日志做精确统计。
-- **电视控制**：由 MCP 服务 `tv_control` 通过电视上的小七电视助手完成读屏、点击、输入、按键与播放控制；开机借 Home Assistant 发小爱红外。
-- **本地视觉看家**：由独立容器 `person-watch` 直接拉取 RTSP 子码流，用 OpenVINO 在 CPU 上运行轻量小模型，结果经 webhook 写回 Home Assistant，重点区域事件直接推送抓拍图到 QQ，全程不经过大模型。
+### 同一句话如何分流
+
+| 当前情境 | 说“我回来了”时发生什么 |
+| --- | --- |
+| 普通对话，已配置同名场景 | 先匹配场景快捷口令，执行后核对设备状态 |
+| 英语课内跟读 | 只交给英语插件，不写入家庭对话历史，也不触发场景 |
+| 问“我回来了用英语怎么说” | 交给教学功能。没有教学模型时提示配置，不把原话转发给控家工具 |
+
+说“停止播放”可中断应用播报并保留题目。说“退出应用”结束当前会话。即使说“退出学习，关客厅灯”，整句也只用于退出，需要下一轮单独提出设备指令。不同房间和 QQ 私聊分别维护会话。
+
+### 扩展与安全
+
+- **应用**。在 [gateway/apps](deploy/voice-gateway/gateway/apps) 新建目录，声明入口、权限和可用终端，编写测试后按配置启用。参见[三题口算源码](deploy/voice-gateway/gateway/apps/arithmetic/__init__.py)和[猜谜插件教程](docs/v2-plugins.md)。当前只加载经过审查的本地 Python 代码，重启生效。
+- **感知与主动服务**。后台订阅不依赖语音会话。交通与天气可以合并成通勤提醒，传感器持续越线才提醒。新闻和外部信息只作为数据。新增订阅目前投递到模拟收件箱，已有 Home Assistant 告警、QQ 通知与本地 [person-watch](deploy/person-watch/README.md) 仍单独运行。参见[脱敏配置示例](deploy/voice-gateway/xiaoqi.example.yaml)。
+- **身份与动作**。声纹只辅助个性化。受限模式校验终端凭据，敏感模板由已绑定成员在私聊中核对并确认。图中展示受控路径，兼容模式下旧 Hermes 工具与既有自动化仍可能直接写入设备。启用前请核对[动作清单与权限边界](docs/v2-actions.md)。
 
 ## 稳定性与体验
 
@@ -278,13 +294,29 @@
 
 ## 快速开始
 
+### 先在本机体验 v2
+
+在仓库根目录执行以下命令。使用 Python 3.11 或 3.12，演示只用文字、临时数据库和模拟收件箱，不接麦克风、家庭设备或真实消息渠道。
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install aiohttp httpx
+cd deploy/voice-gateway
+python -m gateway.demo --interactive
+```
+
+试着输入“开始口算”“提示”“退出应用”“开始英语学习”，输入 `/quit` 退出。正式部署时参照[英语配置](deploy/voice-gateway/STUDY.md)和[应用授权示例](docs/v2-plugins.md)设置档案、终端范围和持久存储。
+
+### 接入家庭系统
+
 整套系统按**“核心大脑 + 自选交互入口 + 按需扩展能力”**组织，不需要一次性配齐，可以先从一台常开电脑和一个普通音箱跑起来。
 
 ### 第一步：部署家庭大脑（必需）
 
 在家里常开的电脑 / mini PC 上依次部署：
 
-1. **内置轻量语音网关（`voice-gateway`）**：负责本地 ONNX 语音识别、流式语音合成、多终端接入与主动播报 👉 [轻量语音网关](deploy/voice-gateway/README.md)（可选离线 TTS 见 [Sherpa TTS](deploy/sherpa-tts/README.md)）
+1. **内置轻量语音网关（`voice-gateway`）**：内含 Xiaoqi Runtime，负责本地 ONNX 语音识别、流式语音合成、多终端接入与主动播报 👉 [轻量语音网关](deploy/voice-gateway/README.md)（可选离线 TTS 见 [Sherpa TTS](deploy/sherpa-tts/README.md)）
 2. **Home Assistant**：接入米家、海尔智家或其他 HA 支持的设备 👉 [Home Assistant 部署与设备接入](deploy/homeassistant/README.md)
 3. **Hermes Agent**：接入大模型、长期记忆、定时任务、语音教规则、设备历史查询与工具调用护栏 👉 [Hermes 部署说明](deploy/hermes/README.md)
 
@@ -318,6 +350,9 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [v2 架构设计](docs/home-assistant-architecture.md) | 模块职责、独占会话、感知和动作授权 |
+| [插件开发指南](docs/v2-plugins.md) · [英语陪练](deploy/voice-gateway/STUDY.md) | 安装应用、配置数据源和迁移已有课程 |
+| [开发进度](docs/v2-development.md) · [验收与回退](docs/v2-validation.md) | P0–P6 记录、回归测试和真实环境待验项 |
 | [轻量语音网关](deploy/voice-gateway/README.md) | 内置本地 ONNX 语音识别、流式 Edge / 离线 Sherpa TTS、多终端路由与 `/announce` 主动播报 |
 | [Hermes 部署说明](deploy/hermes/README.md) | 大脑接入、定时任务、语音教场景与联动、设备历史查询、主动播报、QQ 对话与护栏 |
 | [Home Assistant 接入](deploy/homeassistant/README.md) | 米家官方集成、HACS 与海尔智家集成、30 天历史保留、让小七认识新设备 |
