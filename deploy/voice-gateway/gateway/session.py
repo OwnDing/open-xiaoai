@@ -8,10 +8,11 @@ import logging
 import re
 import time
 import uuid
+from contextlib import aclosing
 from datetime import datetime
 from typing import Any
 
-from . import interaction
+from . import interaction, multilingual
 from .actions import actions
 from .config import DeviceProfile, GatewayConfig
 from .health import AudioHealthSink
@@ -77,6 +78,7 @@ class DeviceSession:
     ):
         self.runtime = runtime
         self._voices = {}
+        self._voice_warmup = None
         self._generic_protocol = False
         self._cards = False
         self._card_visible = False
@@ -176,6 +178,9 @@ class DeviceSession:
             self.registry.remove(self)
             await self._cancel_turn()
             await self.runtime.disconnect(self.session_id)
+            if self._voice_warmup:
+                self._voice_warmup.cancel()
+                await asyncio.gather(self._voice_warmup, return_exceptions=True)
             for pipeline in self._voices.values():
                 await pipeline.close()
             if self._warmup_task is not None and not self._warmup_task.done():
@@ -250,6 +255,8 @@ class DeviceSession:
                 owner = self.runtime.sessions.get(self.session_id)
                 await self._cancel_turn()
                 self._capture_owner = owner
+                if self._voice_warmup is None or self._voice_warmup.done():
+                    self._voice_warmup = asyncio.create_task(self._prepare_voices(owner))
                 self._opus_frames.clear()
                 self._listening = True
                 log.debug("listen start device=%s mode=%s", self.device_id, data.get("mode", "manual"))
@@ -471,9 +478,15 @@ class DeviceSession:
                 if self._encoder is None:
                     self._encoder = ContinuousOpusEncoder24k()
                 await self._stream_server_audio([], abort, [], state, result)
-        except Exception:
-            log.exception("Activity output failed")
+        except Exception as exc:
+            log.warning("Activity output failed (%s)", type(exc).__name__)
             if not abort.is_set():
+                if not self.profile.server_audio and not state["tts_started"]:
+                    await self.send_json({"type": "tts", "state": "start"})
+                    state["tts_started"] = True
+                    await self.send_json({"type": "tts", "state": "sentence_start",
+                                          "text": speech_text(result.text)})
+                    return
                 if not state["tts_started"]:
                     await self.send_json({"type": "tts", "state": "start"})
                     state["tts_started"] = True
@@ -489,21 +502,50 @@ class DeviceSession:
             if state["tts_started"] and not self._closed:
                 await self.send_json({"type": "tts", "state": "stop"})
 
+    async def _prepare_voices(self, owner):
+        # Handshake only. Never send a transcript or audio on this path.
+        try:
+            if owner:
+                profile = owner.profile
+            else:
+                profile = None
+                for entry in self.runtime.entries.values():
+                    warm = getattr(entry.app, "warm_profile", None)
+                    if entry.enabled and warm:
+                        profile = warm(self.device_id)
+                        if profile:
+                            break
+            if not profile or not profile.voices:
+                return
+            if not self.profile.server_audio and profile.audio_mode != "server_audio":
+                return
+            async with asyncio.timeout(3):
+                pipes = [await self._voice_pipeline(voice, profile) for _, voice in profile.voices]
+                await asyncio.gather(*(p.warm_up() for p in pipes), return_exceptions=True)
+        except Exception as exc:
+            log.debug("Optional voice warm-up skipped (%s)", type(exc).__name__)
+
     async def _select_voice(self, seg, profile):
         lang = "en" if re.search("[a-zA-Z]", seg) and not re.search("[一-龥]", seg) else "zh"
         voice = dict(profile.voices).get(lang)
         if not voice:
             return self._tts
+        return await self._voice_pipeline(voice, profile)
+
+    async def _voice_pipeline(self, voice, profile):
         rate = profile.rate
-        key = (voice, rate)
+        key = voice
         if key not in self._voices:
             for old in list(self._voices):
-                if old[1] != rate or old[0] not in dict(profile.voices).values():
+                if old not in dict(profile.voices).values():
                     await self._voices.pop(old).close()
             self._voices[key] = DeviceTTSPipeline(
                 {"type": "edge_stream", "voice": voice, "rate": f"{rate:+d}%"}
             )
-        return self._voices[key]
+        pipeline = self._voices[key]
+        if hasattr(pipeline, "set_activity_rate"):
+            pipeline.set_activity_rate(rate)
+        return pipeline
 
     async def _stream_text_only(
         self,
@@ -554,14 +596,8 @@ class DeviceSession:
             splitter = SentenceSplitter()
             try:
                 if activity is not None:
-                    # Split mixed-language segments only for multilingual voices.
                     for seg in splitter.feed(activity.text) + splitter.flush():
-                        if not activity.profile.voices:
-                            await seg_queue.put(seg)
-                            continue
-                        for part in re.findall(r"[a-zA-Z][a-zA-Z0-9 .,!?，’'\-]*|[^a-zA-Z]+", seg):
-                            if spoken_len(part):
-                                await seg_queue.put(part.strip())
+                        await seg_queue.put(seg)
                     return
                 async for chunk in self.llm.stream_reply(self.session_id, dialogue, abort):
                     if abort.is_set():
@@ -580,7 +616,8 @@ class DeviceSession:
                     await seg_queue.put(None)
 
         synthesis_start = time.monotonic()
-        prod_task = asyncio.create_task(producer())
+        mixed = activity is not None and activity.profile.voices
+        prod_task = None if mixed else asyncio.create_task(producer())
         sent_packets = 0
         interval_s = self.profile.send_interval_ms / 1000.0
         next_deadline = 0.0
@@ -607,6 +644,27 @@ class DeviceSession:
                 next_deadline = max(next_deadline + interval_s, time.monotonic())
 
         try:
+            if mixed:
+                async def select(seg):
+                    return await self._select_voice(seg, activity.profile)
+
+                async with aclosing(multilingual.stream_parts(activity.text, select, abort)) as stream:
+                    async for seg, pcm in stream:
+                        if abort.is_set():
+                            return
+                        if not turn_state["tts_started"]:
+                            await self.send_json({"type": "tts", "state": "start", "output": "server_audio"})
+                            turn_state["tts_started"] = True
+                        if seg is not None:
+                            await self.send_json({"type": "tts", "state": "sentence_start", "text": seg})
+                        for pkt in self._encoder.encode(pcm):
+                            await send_opus_packet(pkt)
+                if not turn_state["tts_started"] and not abort.is_set():
+                    raise RuntimeError("No speakable audio")
+                if not abort.is_set():
+                    for pkt in self._encoder.flush():
+                        await send_opus_packet(pkt)
+                return
             while True:
                 seg = await seg_queue.get()
                 if seg is None:
@@ -644,7 +702,7 @@ class DeviceSession:
                 for pkt in self._encoder.flush():
                     await send_opus_packet(pkt)
         finally:
-            if not prod_task.done():
+            if prod_task and not prod_task.done():
                 prod_task.cancel()
                 await asyncio.gather(prod_task, return_exceptions=True)
 

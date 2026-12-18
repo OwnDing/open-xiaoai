@@ -16,6 +16,7 @@ import ssl
 import subprocess
 import threading
 import time
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, AsyncIterator
 from xml.sax.saxutils import escape
@@ -141,6 +142,7 @@ class EdgeStreamBackend:
         self._tts_config = edge_tts.Communicate(
             "x", voice=voice, rate=rate, volume=volume, pitch=pitch
         ).tts_config
+        self._last_use = 0.0
         self._ssl = ssl.create_default_context(cafile=certifi.where())
         self._session: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -174,6 +176,7 @@ class EdgeStreamBackend:
             if self._ws is None or self._ws.closed:
                 started = time.monotonic()
                 self._ws = await self._connect()
+                self._last_use = time.monotonic()
                 log.debug("Edge WS connected in %.2fs", time.monotonic() - started)
             return self._ws
 
@@ -181,15 +184,19 @@ class EdgeStreamBackend:
         ws, self._ws = self._ws, None
         if ws is not None and not ws.closed:
             try:
-                await ws.close()
+                async with asyncio.timeout(0.25):
+                    await ws.close()
             except Exception:
                 pass
 
     async def warm_up(self) -> None:
         try:
+            # A server-closed idle socket can appear open until the next receive.
+            if self._ws is not None and time.monotonic() - self._last_use > 35:
+                await self._drop_ws()
             await self._ensure_ws()
         except Exception as exc:
-            log.warning("Edge warm-up failed: %s", exc)
+            log.warning("Edge warm-up failed: %s", type(exc).__name__)
 
     async def stream_pcm(self, text: str, abort_event: asyncio.Event) -> AsyncIterator[bytes]:
         from edge_tts.communicate import (
@@ -225,6 +232,7 @@ class EdgeStreamBackend:
                     msg = await asyncio.wait_for(ws.receive(), timeout=EDGE_CHUNK_TIMEOUT)
                     if msg.type == aiohttp.WSMsgType.TEXT:
                         if "Path:turn.end" in msg.data:
+                            self._last_use = time.monotonic()
                             break
                     elif msg.type == aiohttp.WSMsgType.BINARY:
                         header_len = int.from_bytes(msg.data[:2], "big")
@@ -252,14 +260,14 @@ class EdgeStreamBackend:
                     if pcm:
                         yield pcm
                 return
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, GeneratorExit):
                 await self._drop_ws()
                 raise
             except Exception as exc:
                 await self._drop_ws()
                 if got_audio or attempt == 2 or abort_event.is_set():
                     raise
-                log.warning("EdgeStream failed (%s); retrying on a new connection", exc)
+                log.warning("EdgeStream failed (%s); retrying on a new connection", type(exc).__name__)
 
     async def close(self) -> None:
         await self._drop_ws()
@@ -469,6 +477,21 @@ class DeviceTTSPipeline:
             else None
         )
 
+    def set_activity_rate(self, rate: int) -> None:
+        self._activity = True
+        # Rate is carried in SSML, not negotiated on the websocket.
+        if isinstance(self.primary, EdgeStreamBackend):
+            import edge_tts
+
+            config = self.primary._tts_config
+            value = f"{rate:+d}%"
+            if config.rate != value:
+                self.primary._tts_config = edge_tts.Communicate(
+                    "x", voice=self.primary.voice, rate=value,
+                    volume=config.volume, pitch=config.pitch
+                ).tts_config
+                self._edge_fallback.rate = value
+
     async def warm_up(self) -> None:
         if hasattr(self.primary, "warm_up"):
             await self.primary.warm_up()
@@ -486,24 +509,29 @@ class DeviceTTSPipeline:
                 return
             emitted = False
             try:
-                async for pcm in backend.stream_pcm(text, abort_event):
-                    if pcm:
-                        emitted = True
-                        yield pcm
+                async with aclosing(backend.stream_pcm(text, abort_event)) as source:
+                    async for pcm in source:
+                        if pcm:
+                            emitted = True
+                            yield pcm
+                if not emitted and not abort_event.is_set():
+                    raise RuntimeError("empty TTS response")
                 return
             except Exception as exc:
                 last_exc = exc
                 if emitted or abort_event.is_set() or idx + 1 >= len(candidates):
-                    log.error("TTS failed (%s) on %r: %s", type(backend).__name__, text[:30], exc)
+                    log.error("TTS failed (%s): %s", type(backend).__name__, type(exc).__name__)
+                    if getattr(self, "_activity", False) and not abort_event.is_set():
+                        raise
                     return
                 log.warning(
                     "TTS %s failed before audio (%s); falling back to %s",
                     type(backend).__name__,
-                    exc,
+                    type(exc).__name__,
                     type(candidates[idx + 1]).__name__,
                 )
         if last_exc is not None:
-            log.error("All TTS backends failed for %r: %s", text[:30], last_exc)
+            log.error("All TTS backends failed (%s)", type(last_exc).__name__)
 
     async def close(self) -> None:
         for backend in (self.primary, self._edge_fallback, self._sherpa_fallback):

@@ -27,6 +27,31 @@ class English:
     def __init__(self, service):
         self.service = service
 
+    @staticmethod
+    def profile(silence=1600, rate=0):
+        return InteractionProfile(
+            silence,
+            audio_mode="server_audio"
+            if os.getenv("STUDY_XIAOMI_AUDIO") == "1"
+            else "default",
+            language="mixed",
+            rate=rate,
+            voices=(
+                ("en", os.getenv("STUDY_EN_VOICE") or "en-US-JennyNeural"),
+                ("zh", os.getenv("STUDY_ZH_VOICE") or "zh-CN-XiaoxiaoNeural"),
+            ),
+        )
+
+    def warm_profile(self, device):
+        if os.getenv("STUDY_XIAOMI_AUDIO") != "1":
+            return None
+        for settings in self.service.profiles.values():
+            if device and device.lower() in [
+                d.lower() for d in settings.get("devices", [])
+            ]:
+                return self.profile(rate=-15 if settings.get("child") else 0)
+        return None
+
     async def handle(self, turn, state):
         text = turn.text
         tail = False
@@ -46,18 +71,7 @@ class English:
                 )
         else:
             result = await service.voice(turn.key, turn.device, text, turn.speaker)
-        profile = InteractionProfile(
-            result.silence,
-            audio_mode="server_audio"
-            if os.getenv("STUDY_XIAOMI_AUDIO") == "1"
-            else "default",
-            language="mixed",
-            rate=result.rate,
-            voices=(
-                ("en", os.getenv("STUDY_EN_VOICE") or "en-US-JennyNeural"),
-                ("zh", os.getenv("STUDY_ZH_VOICE") or "zh-CN-XiaoxiaoNeural"),
-            ),
-        )
+        profile = self.profile(result.silence, result.rate)
         events = (
             (("english.lesson.completed.v1", {"profile": person}),)
             if result.completed and person

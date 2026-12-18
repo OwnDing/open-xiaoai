@@ -37,12 +37,10 @@ class SpokenRequests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("地铁", (await self.ask("练口语对话。")).text)
         self.assertIn("Which line", (await self.ask("我想练坐地铁。")).text)
         self.assertIn("Go to Line Two", (await self.ask("Go to line 2.")).text)
-        for text in [
-            "Take line three",
-            "T line, to.",
-            "打开电视",
-            "Take line two, turn off the lights",
-        ]:
+        self.assertIn("Take Line Two", (await self.ask("Take line three")).text)
+        self.assertIn("先跳过", (await self.ask("T line, to.")).text)
+        for text in ("打开电视", "Take line two, turn off the lights"):
+            self.assertIn("Which line", (await self.ask("练口语对话，坐地铁")).text)
             self.assertIn("Take Line Two", (await self.ask(text)).text)
         self.assertIn("对了", (await self.ask("Take line, too.")).text)
         self.assertIn("对了", (await self.ask("Which line should I take?")).text)

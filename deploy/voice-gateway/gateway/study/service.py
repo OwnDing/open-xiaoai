@@ -134,7 +134,11 @@ class Service:
         )
         try:
             result = await self.engine.handle(
-                key, text, person, self.profiles[person].get("child", False)
+                key,
+                text,
+                person,
+                self.profiles[person].get("child", False),
+                spoken=True,
             )
         finally:
             allow_report.reset(token)

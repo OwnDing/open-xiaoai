@@ -16,6 +16,7 @@ from ..commands import request
 from . import dialogue
 from .courses import ADULT, CHILD
 from .store import Store
+from .spoken import same_sounds
 
 START = re.compile(
     r"^(?:你好)?(?:小七)?(?:我想|我要|我们|请|帮我)?(?:开始|继续|进入|来|练习|学习|学|练)?(?:今天的?)?(?:英语(?:课|课堂|学习|陪练|练习|模式|口语|对话|听力|复习)?|口语对练|口语对话|口语|学习英语|背单词|复习单词|学习|学英语|听力练习|英语听力练习|英语单词)$"
@@ -191,6 +192,31 @@ class Session:
     turns: int = 0
     drill: list = field(default_factory=list)
     shown: bool = False
+    spoken: bool = False
+    misses: int = 0
+
+    def matched(self, text):
+        return normalized(text) == normalized(self.target) or (
+            self.spoken
+            and self.kind not in ("listen", "listening")
+            and same_sounds(text, self.target)
+        )
+
+    def retry(self, model):
+        """Return a short cue, a slower example, then let the caller skip."""
+        self.misses += 1
+        if self.misses == 1:
+            return self.turn("没听清，请再试一次。" + self.prompt)
+        if self.misses == 2:
+            self.shown = True
+            cue = self.turn(
+                "听我慢读，"
+                + model.rstrip(".!?。！？")
+                + "。再试一次，也可以说下一题。"
+            )
+            cue.rate = max(-40, self.rate - 15)
+            return cue
+        return None
 
     def turn(self, text):
         return Turn(
@@ -265,7 +291,9 @@ class Engine:
                 self.store.save(s.plan, "hint", 0)
                 s.plan = self.store.load(s.person, s.child)
 
-    async def handle(self, key, text, person, child=False, can_import=False):
+    async def handle(
+        self, key, text, person, child=False, can_import=False, *, spoken=False
+    ):
         cmd = request(plain(text))
         s = self.sessions.get(key)
         now = time.monotonic()
@@ -306,6 +334,7 @@ class Engine:
         if fresh:
             s = Session(key, person, child, -15 if child else 0)
             self.sessions[key] = s
+        s.spoken = spoken
         elapsed = min(60, max(0, round(now - s.last)))
         s.last = now
         if child and s.turns >= 35:
@@ -334,6 +363,7 @@ class Engine:
                 "请开始" + (s.topic or ("宠物" if child else "咖啡店")) + "情景对话。",
             )
         if fresh or START.fullmatch(cmd):
+            s.misses = 0
             s.mode = "daily"
             s.plan = self.store.load(person, child)
             if not s.plan["queue"]:
@@ -375,6 +405,7 @@ class Engine:
 
     def drill_prompt(self, s, feedback=""):
         lesson = s.drill[0]
+        s.misses = 0
         s.shown = False
         if s.kind == "listening":
             s.target = lesson.translation
@@ -389,11 +420,18 @@ class Engine:
             s.shown = True
             return s.turn("可以这样说，" + s.target + "。" + s.prompt)
         skipped = cmd in ("下一题", "跳过", "下一个")
-        if not skipped and normalized(text) != normalized(s.target):
-            return s.turn("我还不能确定。可以说提示或跳过。" + s.prompt)
+        if not skipped and not s.matched(text):
+            if not s.spoken:
+                return s.turn("我还不能确定。可以说提示或跳过。" + s.prompt)
+            cue = s.retry(s.target)
+            if cue:
+                return cue
+            skipped = True
         result = "skipped" if skipped else "hinted" if s.shown else "correct"
         self.store.drill(s.person, s.kind, result, elapsed)
         feedback = "参考答案是，" + s.target + "。" if skipped else "对了！"
+        if s.misses >= 3:
+            feedback = "这题先跳过。"
         s.drill.pop(0)
         if s.drill:
             return self.drill_prompt(s, feedback)
@@ -407,6 +445,7 @@ class Engine:
     def guided(self, s, text, cmd, elapsed):
         choice = dialogue.scene(text)
         if choice:
+            s.misses = 0
             s.topic = choice
             s.drill = list(dialogue.SCENES[choice])
             s.prompt = s.drill[0][0]
@@ -419,11 +458,19 @@ class Engine:
             return s.turn("可以这样说，" + model + " 试着说一遍。")
         if cmd in ("跳过", "下一题", "下一个"):
             feedback = "参考说法是，" + model + " "
-        elif any(dialogue.matches(text, t) for t in (model, *alternatives)):
+        elif any(dialogue.matches(text, t, s.spoken) for t in (model, *alternatives)):
             self.store.practice(s.person, elapsed)
             feedback = "对了！"
         else:
-            return s.turn(dialogue.offer_example(text, model))
+            if not s.spoken:
+                return s.turn(dialogue.offer_example(text, model))
+            cue = s.retry(model)
+            if s.misses == 1:
+                return s.turn(dialogue.offer_example(text, model, True))
+            if cue:
+                return cue
+            feedback = "这句先跳过。"
+        s.misses = 0
         s.drill.pop(0)
         if not s.drill:
             self.forget(s.key)
@@ -482,7 +529,7 @@ class Engine:
         elif cmd in ("跳过", "下一题", "下一个", "下一道"):
             result = "skipped"
             feedback = f"参考答案是，{s.target}。"
-        elif answer == expected or (
+        elif s.matched(text) or (
             s.kind == "listen"
             and answer in ("是" + expected, expected + "的意思", "意思是" + expected)
         ):
@@ -515,8 +562,23 @@ class Engine:
             if verdict and verdict.strip().upper() == "YES":
                 result = "hinted" if s.plan["supported"] else "correct"
                 feedback = "表达正确！"
+        cue = None
+        if s.spoken and result in ("partial", "uncertain"):
+            cue = s.retry(s.target)
+            if cue is None:
+                result, feedback = "skipped", "这题先跳过，留到下次复习。"
+            elif s.misses == 2:
+                # The example discloses the answer, so a subsequent success
+                # must not be credited as unaided.
+                result = "hint"
+            else:
+                result = "uncertain"
         changed = self.store.save(s.plan, result, elapsed)
         s.plan = self.store.load(s.person, s.child, generate=False)
+        if changed and cue:
+            return cue
+        if not changed or result not in ("hint", "partial", "uncertain"):
+            s.misses = 0
         if not changed:
             feedback = "进度已在另一端更新。"
         if not s.plan["queue"]:

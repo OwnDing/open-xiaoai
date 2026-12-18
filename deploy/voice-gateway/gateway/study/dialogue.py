@@ -2,6 +2,8 @@
 
 import re
 
+from .spoken import same_sounds
+
 # Prompt, model answer, other accepted responses. Spell out numbers for speech.
 SCENES = {
     "地铁": (
@@ -41,19 +43,20 @@ def scene(text):
     return ""
 
 
-def matches(text, target):
+def matches(text, target, spoken=False):
+    if spoken and same_sounds(text, target):
+        return True
+
     def tokens(line):
         return re.findall(r"[a-z]+|[0-9]+|[一-龥]", line.lower().replace("’", "'"))
 
     expected, heard = tokens(target), tokens(text)
-    # ASR can spell the same sound three ways. Only allow those variants
-    # where the exercise actually expects a spoken line number.
-    if expected[-2:] == ["line", "two"] and heard and heard[-1] in {"too", "to", "2"}:
+    if expected[-2:] == ["line", "two"] and heard and heard[-1] == "2":
         heard[-1] = "two"
     return heard == expected
 
 
-def offer_example(text, model):
-    if model == "Take Line Two." and matches(text, "Go to Line Two."):
+def offer_example(text, model, spoken=False):
+    if model == "Take Line Two." and matches(text, "Go to Line Two.", spoken):
         return "Go to Line Two 是去二号线。要说乘坐二号线，可以说 Take Line Two."
     return "我没听清。参考说法是，" + model + " 也可以说下一题。"
