@@ -76,3 +76,48 @@ async def stream_parts(text, select, abort):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def playback_clock():
+    """Use elapsed hardware time for sample delivery, immune to guest clock slewing."""
+    import time
+
+    try:
+        raw = time.CLOCK_MONOTONIC_RAW
+        time.clock_gettime(raw)
+    except (AttributeError, OSError, ValueError):
+        return time.monotonic
+    return lambda: time.clock_gettime(raw)
+
+
+class PlaybackPacer:
+    """Prime a small audio buffer, then deliver frames on absolute deadlines."""
+
+    def __init__(self, interval, prebuffer, clock, sleep=asyncio.sleep):
+        self.clock = clock
+        self.sleep = sleep
+        self.interval = interval
+        self.lead = (prebuffer - 1) * interval
+        self.spacing = min(0.008, interval / prebuffer)
+        self.next_due = None
+        self.last = None
+        self.max_gap = 0.0
+        self.rebuffers = 0
+
+    async def wait(self):
+        now = self.clock()
+        if self.last is not None:
+            # Don't send an unbounded burst after a synthesis stall. Restore
+            # just the normal startup reserve and keep packet order.
+            if now > self.next_due + self.lead:
+                self.rebuffers += 1
+                self.next_due = now - self.lead
+            due = max(self.last + self.spacing, self.next_due)
+            if due > now:
+                await self.sleep(due - now)
+            now = self.clock()
+            self.max_gap = max(self.max_gap, now - self.last)
+        else:
+            self.next_due = now - self.lead
+        self.last = now
+        self.next_due += self.interval

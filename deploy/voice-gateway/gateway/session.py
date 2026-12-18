@@ -615,20 +615,29 @@ class DeviceSession:
                 if not abort.is_set() and not asyncio.current_task().cancelling():
                     await seg_queue.put(None)
 
-        synthesis_start = time.monotonic()
         mixed = activity is not None and activity.profile.voices
+        streamed_native = mixed and not self.profile.server_audio
+        clock = multilingual.playback_clock() if streamed_native else time.monotonic
+        synthesis_start = clock()
         prod_task = None if mixed else asyncio.create_task(producer())
         sent_packets = 0
         interval_s = self.profile.send_interval_ms / 1000.0
         next_deadline = 0.0
+        pacer = multilingual.PlaybackPacer(interval_s, PREBUFFER_PACKETS, clock) if streamed_native else None
 
         async def send_opus_packet(pkt: bytes) -> None:
             nonlocal sent_packets, next_deadline
             if abort.is_set():
                 return
-            now = time.monotonic()
+            now = clock()
             if not sent_packets and activity is not None:
                 log.info("activity first Opus device=%s tts=%.3fs", self.device_id, now - synthesis_start)
+            if pacer:
+                await pacer.wait()
+                if not abort.is_set():
+                    await self.send_audio(pkt)
+                    sent_packets += 1
+                return
             if sent_packets < PREBUFFER_PACKETS:
                 await self.send_audio(pkt)
                 sent_packets += 1
@@ -702,6 +711,9 @@ class DeviceSession:
                 for pkt in self._encoder.flush():
                     await send_opus_packet(pkt)
         finally:
+            if pacer and sent_packets:
+                log.info("activity playback frames=%d max_gap_ms=%.1f rebuffers=%d aborted=%s",
+                         sent_packets, pacer.max_gap * 1000, pacer.rebuffers, abort.is_set())
             if prod_task and not prod_task.done():
                 prod_task.cancel()
                 await asyncio.gather(prod_task, return_exceptions=True)
