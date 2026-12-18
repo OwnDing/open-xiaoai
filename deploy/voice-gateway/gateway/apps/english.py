@@ -2,6 +2,7 @@
 
 import os
 
+from ..commands import request
 from ..runtime import InteractionProfile, Manifest, Reply
 from ..study.engine import END, TTL, intent, plain
 
@@ -18,7 +19,7 @@ SPEC = Manifest(
 
 def matches(text):
     return intent(text) or any(
-        plain(text).startswith(word) for word in END if word != "退出"
+        request(plain(text)).startswith(word) for word in END if word != "退出"
     )
 
 
@@ -29,7 +30,7 @@ class English:
     async def handle(self, turn, state):
         text = turn.text
         tail = False
-        cmd = plain(text)
+        cmd = request(plain(text))
         for word in sorted(END - {"退出"}, key=len, reverse=True):
             if cmd.startswith(word) and cmd != word:
                 text, tail = word, True

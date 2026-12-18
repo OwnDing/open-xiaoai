@@ -139,3 +139,23 @@ class SentenceSplitter:
                 if ch in SOFT_PUNCT and spoken >= self.soft_min_chars:
                     return i + 1
         return None
+
+
+# Mixed-language synthesizers may read bare digits in the surrounding Chinese.
+# Only expand unambiguous English labels. Leave times, IDs, units and decimals alone.
+_LABEL_NUMBER = re.compile(
+    r"(?i)(?<![a-z0-9])(?P<label>line|route|gate|platform|terminal|bus|room|track|exit|lesson|page|number)"
+    r"\s*(?P<number>[1-9][0-9]?|0)(?![a-z0-9%/号度层楼]|[.,:]\d)"
+)
+_SMALL = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "zero ten twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def speech_text(text: str) -> str:
+    def expand(match):
+        n = int(match["number"])
+        tens, units = divmod(n, 10)
+        word = _SMALL[n] if n < 20 else _TENS[tens] + (f" {_SMALL[units]}" if units else "")
+        return f"{match['label']} {word}"
+
+    return _LABEL_NUMBER.sub(expand, text)

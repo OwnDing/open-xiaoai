@@ -18,7 +18,7 @@ from .health import AudioHealthSink
 from .llm import LLMBridge
 from .opus import UPLINK_RATE, ContinuousOpusEncoder24k, OpusDecoder16k, pcm16_to_wav
 from .runtime import Runtime, Turn
-from .text import SentenceSplitter, clean_markdown, spoken_len
+from .text import SentenceSplitter, clean_markdown, speech_text, spoken_len
 from .tts import DeviceTTSPipeline
 from .voiceprint import VoiceprintClient
 
@@ -466,7 +466,7 @@ class DeviceSession:
             ):
                 await self.send_json({"type": "tts", "state": "start"})
                 state["tts_started"] = True
-                await self.send_json({"type": "tts", "state": "sentence_start", "text": result.text})
+                await self.send_json({"type": "tts", "state": "sentence_start", "text": speech_text(result.text)})
             else:
                 if self._encoder is None:
                     self._encoder = ContinuousOpusEncoder24k()
@@ -520,7 +520,7 @@ class DeviceSession:
             if not turn_state["tts_started"]:
                 await self.send_json({"type": "tts", "state": "start"})
                 turn_state["tts_started"] = True
-            await self.send_json({"type": "tts", "state": "sentence_start", "text": seg})
+            await self.send_json({"type": "tts", "state": "sentence_start", "text": speech_text(seg)})
             reply_parts.append(seg)
 
         async for chunk in self.llm.stream_reply(self.session_id, dialogue, abort):
@@ -621,7 +621,7 @@ class DeviceSession:
                 reply_parts.append(seg)
                 announced_seg = False
                 pipeline = await self._select_voice(seg, activity.profile) if activity else self._tts
-                async for pcm in pipeline.stream_pcm(seg, abort):
+                async for pcm in pipeline.stream_pcm(speech_text(seg), abort):
                     if abort.is_set():
                         break
                     if not announced_seg:

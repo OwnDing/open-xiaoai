@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Protocol
 from weakref import WeakValueDictionary
 from .identity import Household
+from ..commands import request
 
 log = logging.getLogger(__name__)
 
@@ -172,8 +173,9 @@ class Runtime:
 
     def candidates(self, text):
         token = plain(text)
+        tokens = {token, request(token)}
         for entry in self.entries.values():
-            if token in map(plain, entry.spec.starts):
+            if not tokens.isdisjoint(map(plain, entry.spec.starts)):
                 yield entry
             elif entry.match:
                 try:
@@ -314,6 +316,7 @@ class Runtime:
             ):
                 return Reply("当前入口未启用这个应用。")
             session = self.sessions[key] = Session(entry, reset=reset)
+            log.info("activity entered app=%s source=%s", entry.spec.id, turn.source)
         if session.timer:
             session.timer.cancel()
         try:

@@ -286,6 +286,22 @@ class TestProtocolE2E(unittest.IsolatedAsyncioTestCase):
         finally:
             await ws.close()
 
+    async def test_line_number_in_stream_is_spoken_in_english(self):
+        self.llm_provider.chunks_fn = lambda *_: ["Go to Li", "ne ", "2", "，去2号线。"]
+        ws, sid = await self._connect("aa:bb:cc:dd:ee:01")
+        try:
+            await ws.send(json.dumps({"type": "listen", "state": "detect", "text": "怎么问路"}))
+            spoken = []
+            while True:
+                frame = json.loads(await asyncio.wait_for(ws.recv(), 3))
+                if frame.get("state") == "sentence_start":
+                    spoken.append(frame["text"])
+                if frame.get("state") == "stop":
+                    break
+            self.assertEqual("".join(spoken), "Go to Line two，去2号线。")
+        finally:
+            await ws.close()
+
     async def test_server_audio_device_room_context_and_opus_frames(self):
         ws, sid = await self._connect("02:76:74:00:00:01")
         try:

@@ -12,11 +12,13 @@ from contextvars import ContextVar
 
 import httpx
 
+from ..commands import request
+from . import dialogue
 from .courses import ADULT, CHILD
 from .store import Store
 
 START = re.compile(
-    r"^(?:你好)?(?:小七)?(?:我想|我要|我们|请|帮我)?(?:开始|继续|进入|来|练习|学习|学|练)?(?:今天的?)?(?:英语(?:课|课堂|学习|陪练|练习|模式|口语|对话|听力|复习)?|口语对练|背单词|复习单词|学习|学英语|听力练习|英语听力练习|英语单词)$"
+    r"^(?:你好)?(?:小七)?(?:我想|我要|我们|请|帮我)?(?:开始|继续|进入|来|练习|学习|学|练)?(?:今天的?)?(?:英语(?:课|课堂|学习|陪练|练习|模式|口语|对话|听力|复习)?|口语对练|口语对话|口语|学习英语|背单词|复习单词|学习|学英语|听力练习|英语听力练习|英语单词)$"
 )
 TRANSLATE = re.compile(
     r"(?:用英[语文].*怎么(?:说|讲|表达)|英[文语]怎么(?:说|讲|表达)|翻译(?:成|为)?英[语文]|怎么翻译成英[语文]|英[译翻]中|中译英|英语造句|英文是什[么麼])"
@@ -59,13 +61,16 @@ def normalized(text):
 
 
 def intent(text):
-    cmd = plain(text)
+    token = plain(text)
+    cmd = request(token)
     return bool(
-        START.fullmatch(cmd)
+        START.fullmatch(token)
+        or re.match(r"^(?:开始|练习|练)(?:口语对话|口语对练|英语对话|英语口语)", cmd)
+        or START.fullmatch(cmd)
         or TRANSLATE.search(cmd)
         or re.search(
             "^(?:我想|我要|来|开始|练习|练|请).{0,18}(?:英语口语|英语对话|口语对练|学英语)",
-            cmd,
+            token,
         )
         or cmd in (END - {"退出"}) | REPORT
         or re.match(r"我是.{1,12}开始(?:学英语|英语学习)", cmd)
@@ -261,7 +266,7 @@ class Engine:
                 s.plan = self.store.load(s.person, s.child)
 
     async def handle(self, key, text, person, child=False, can_import=False):
-        cmd = plain(text)
+        cmd = request(plain(text))
         s = self.sessions.get(key)
         now = time.monotonic()
         if s and (now - s.last > TTL or s.person != person):
@@ -319,11 +324,15 @@ class Engine:
             s.mode = "role"
             s.kind = "role"
             s.history.clear()
+            s.drill = []
             s.topic = re.sub(
-                r"^.*?(?:口语对练|口语|英语对练|英语对话)", "", text
-            ).strip(" ，。")[:50] or ("宠物" if child else "咖啡店")
+                r"^.*?(?:口语对练|口语对话|口语|英语对练|英语对话)", "", text
+            ).strip(" ，。")[:50]
             s.prompt = ""
-            return await self.chat(s, "请开始" + s.topic + "情景对话。")
+            return await self.chat(
+                s,
+                "请开始" + (s.topic or ("宠物" if child else "咖啡店")) + "情景对话。",
+            )
         if fresh or START.fullmatch(cmd):
             s.mode = "daily"
             s.plan = self.store.load(person, child)
@@ -350,6 +359,8 @@ class Engine:
         if cmd in ("再说一遍", "再来一遍", "再读一遍", "再来一次", "重复", "重播"):
             return s.turn(s.prompt or "请再试一次。")
         s.turns += 1
+        if s.mode == "guided":
+            return self.guided(s, text, cmd, elapsed)
         if s.mode == "role":
             if cmd in ("沉浸模式", "严格模式", "外教模式", "陪伴模式"):
                 s.style = cmd[:-2]
@@ -393,6 +404,33 @@ class Engine:
             completed=True,
         )
 
+    def guided(self, s, text, cmd, elapsed):
+        choice = dialogue.scene(text)
+        if choice:
+            s.topic = choice
+            s.drill = list(dialogue.SCENES[choice])
+            s.prompt = s.drill[0][0]
+            return s.turn("来练一段" + choice + "对话。可以说提示。" + s.prompt)
+        if not s.drill or s.topic not in dialogue.SCENES:
+            s.prompt = "本地口语练习可以选坐地铁或点咖啡。你想练哪个？"
+            return s.turn(s.prompt)
+        _, model, alternatives = s.drill[0]
+        if cmd in ("提示", "给个提示", "不会", "不知道", "答案"):
+            return s.turn("可以这样说，" + model + " 试着说一遍。")
+        if cmd in ("跳过", "下一题", "下一个"):
+            feedback = "参考说法是，" + model + " "
+        elif any(dialogue.matches(text, t) for t in (model, *alternatives)):
+            self.store.practice(s.person, elapsed)
+            feedback = "对了！"
+        else:
+            return s.turn(dialogue.offer_example(text, model))
+        s.drill.pop(0)
+        if not s.drill:
+            self.forget(s.key)
+            return Turn(feedback + "情景练习结束。", False, completed=True)
+        s.prompt = s.drill[0][0]
+        return s.turn(feedback + s.prompt)
+
     async def chat(self, s, text):
         rules = {
             "沉浸": "全英文，只自然接话。",
@@ -402,6 +440,7 @@ class Engine:
         }
         instruction = (
             ("儿童启蒙，简单短句。" if s.child else "成人日常英语。")
+            + "英文示范里的数字写成英文单词。学生输入来自语音识别，不根据同音词拼写纠错。"
             + rules[s.style]
             + "扮演情景中的对方，一次最多两句，始终给学生说话机会。用户要求中文解释时可用中文。"
         )
@@ -417,10 +456,8 @@ class Engine:
         if reply is None:
             return s.turn("模型暂时不可用，请再试一次或说退出学习。")
         if not reply:
-            self.forget(s.key)
-            return Turn(
-                "口语对练需要配置教学模型。可以说开始英语学习，使用本地课程。", False
-            )
+            s.mode = "guided"
+            return self.guided(s, s.topic, "", 0)
         s.history.extend([msg, {"role": "assistant", "content": reply}])
         s.history = s.history[-12:]
         s.prompt = reply

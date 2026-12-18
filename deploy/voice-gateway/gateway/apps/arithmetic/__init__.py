@@ -6,6 +6,7 @@ import re
 import sqlite3
 from contextlib import closing
 
+from ...commands import request
 from ...runtime import InteractionProfile, Reply, plain
 
 
@@ -37,7 +38,7 @@ class Arithmetic:
 
     async def handle(self, turn, state):
         endpoint = json.dumps([turn.source, turn.member or turn.device])
-        cmd = plain(turn.text)
+        cmd = request(plain(turn.text))
         with closing(sqlite3.connect(self.path, timeout=0.05)) as db, db:
             row = db.execute(
                 "SELECT progress FROM drills WHERE endpoint=?", (endpoint,)
