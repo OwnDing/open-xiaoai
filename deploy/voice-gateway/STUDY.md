@@ -41,6 +41,7 @@ STUDY_PROFILES='{"爸爸":{"devices":["02:76:74:00:00:01"],"qq":["PARENT_ID"]},"
 
 - PC 语音终端升级本分支，使用已有 server_audio 配置。短答和长句分别设置 800、1700 毫秒尾静音，客户端原有短语保护仍生效。等待上限 55 秒，正常模式恢复原值。
 - 小爱升级 examples/xiaozhi 桥接后再设 `STUDY_XIAOMI_AUDIO=1`，该选项作用于所有原生音色设备。默认沿用原生播音。ESP32 使用已配置的 server_audio，固件自带的端侧策略需实测。
+- 小爱能起播但长句逐渐断续时，先核对网关发包节拍。参见[小爱音箱英语陪练播放断续、破音排查](../../docs/xiaoai-edge-tts-playback.md)。
 - 英语使用 Edge Jenny，中文使用晓晓。可用 `STUDY_EN_VOICE` 和 `STUDY_ZH_VOICE` 覆盖。合成需要联网。启用后，绑定设备开始说话时可后台预连 Edge，仅建立连接。英语应用合成时才提交需要朗读的文本。相邻两段可并行合成，按原顺序播放。小爱在首段音频超时或合成失败时改用原生音色朗读本轮内容，已经播放一部分时不重播整句。其他应用和家庭对话保留设备原有音色。
 - 自由口语对练、翻译和造句同义表达复核需填写 `STUDY_COMPLETIONS_URL`（完整的 OpenAI 兼容 chat/completions 地址）、`STUDY_MODEL`、`STUDY_API_KEY`。接入无工具的模型推理服务，切勿指向能执行家庭工具的 Hermes Agent。未配置时保留固定课程、提示和本地判题。教学模型可收到对练文本和最近几轮上下文，Edge 接收朗读文本。使用外部服务前确认家庭成员接受该数据流。
 - 网关目录执行 `docker compose config -q` 检查，`docker compose up -d --build voice-gateway` 更新。使用前确认配置文件路径和容器网络与原部署一致。网关设备 ID 和声纹仅辅助选档，房间内的人可用本机绑定档案。仅在可信家庭网络开放端口。

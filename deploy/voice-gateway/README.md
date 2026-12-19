@@ -1,6 +1,6 @@
 # xiaoqi-voice-gateway（轻量语音网关）
 
-可选的[家庭英语陪练](STUDY.md)支持本地文字试用、每日课程、语音对练和学习报告。
+可选的[家庭英语陪练](STUDY.md)支持本地文字试用、每日课程、语音对练和学习报告。遇到小爱音箱朗读卡顿时，参见 [Edge 双语播放断续与破音排查](../../docs/xiaoai-edge-tts-playback.md)。
 
 用 Python + ONNX 的轻量语音网关替代 `xiaozhi-esp32-server`：
 
