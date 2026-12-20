@@ -43,7 +43,15 @@ docker exec homeassistant python3 /opt/xiaoqi-scripts/patch_xiaomi_home.py
 docker restart homeassistant
 ```
 
-这个补丁修复的是 v0.5.0 在 Python 3.14 下的问题：米家云报告设备离线时，集成会抛出 `TypeError: a coroutine was expected, got None`，HA 返回 500，而不是正常的“设备离线”错误。
+补丁保留 v0.5.0 在 Python 3.14 下离线报错返回 500 的修复，并加入离线复查。部署时将 `patch_xiaomi_home.py` 和 `xiaomi_recovery.py` 一起放入 scripts。升级后若脚本提示源码不匹配，先审查新版的初始化、卸载和状态回调。
+
+### 米家在线、HA 长期不可用
+
+2026-12-20 排查时，主卧灯、次卧灯的 HA 缓存均为 false，米家设备列表均为在线，开关属性均为 true。12 月 18 日 08:34:48 次卧灯操作收到可能离线或移除的错误，紧接着实体不可用。主卧首次离线原因未确认。v0.5.0 成功刷新后没有安排周期复查，若没有收到上线事件，缓存可能一直不变。
+
+网络和米家消息连接正常时，每 30 秒检查本地缓存，仅对本地和云端缓存都明确为 false 的设备批量查云。持续离线或请求失败时按设备间隔 1、2、4、8、10 分钟复查，上限 10 分钟。只对明确在线的结果调用原生上线回调，忽略缺失、删除或状态未知的设备。不会重放失败的指令，也不会自动重启 HA。
+
+查日志用 `docker logs --since 24h homeassistant 2>&1 | Select-String 'Recovered missed Xiaomi|Xiaomi offline check failed'`。回归测试在 scripts 下运行 `python -m unittest test_xiaomi_recovery`。本次部署的原文件备份为容器内 `/config/miot_client.pre-recovery-20261220.bak`，同版本回退时复制回 `/config/custom_components/xiaomi_home/miot/miot_client.py` 并重启 HA。
 
 ## 安装 HACS（接入海尔等第三方集成）
 
