@@ -370,6 +370,20 @@ python -m gateway.demo --interactive
 | [接入与延迟测试报告](docs/xiaoai-xiaozhi-hermes-latency-report.md) | Hermes 对各类请求的延迟影响 |
 | [多终端语音接入方案](docs/cross-platform-voice-terminal-plan.md) | 不用小爱音箱的跨平台语音终端方案与各阶段测试 |
 
+## 维护者双仓库推送
+
+有 GitHub 和 Gitee 两端写权限的维护者，可在新克隆中运行一次[配置脚本](scripts/setup-dual-push.sh)。GitHub 默认分支是 `main`，克隆时请指定 `v2`。
+
+```bash
+git clone -b v2 https://github.com/OwnDing/open-xiaoai.git
+cd open-xiaoai
+./scripts/setup-dual-push.sh
+```
+
+若已从 GitHub 克隆到 `main`，先执行 `git switch v2`。从 Gitee 的 `master` 全新克隆后，可直接运行同一脚本，它会保留 Gitee 的 `origin`，从 GitHub 获取并切换到 `v2`。
+
+脚本只配置当前克隆，可重复运行。之后在 `v2` 上执行 `git pull` 从 GitHub 拉取，执行 `git push` 依次推送到 GitHub 的 `v2` 和 Gitee 的 `master`，其他分支保持原有行为。可用 `git push --dry-run` 预览。如果只有一端推送成功，排除错误后再执行 `git push` 即可补推。
+
 ## 贡献者
 
 小七是一个人和两个 AI 编程助手一起做出来的：
